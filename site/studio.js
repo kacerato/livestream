@@ -12,6 +12,7 @@ const current = document.querySelector('#current');
 const duration = document.querySelector('#duration');
 const error = document.querySelector('#media-error');
 let selection = 0;
+let playWhenReady = false;
 const mediaUrls = new Map();
 
 // A blob URL allows frame seeking even on local servers without HTTP byte ranges.
@@ -30,15 +31,17 @@ function mediaUrl(id) {
 
 async function loadClip(id, autoplay) {
   const token = ++selection;
+  playWhenReady = autoplay;
   playback.disabled = true;
   video.pause();
   video.poster = `./media/${id}.jpg`;
   const url = await mediaUrl(id);
   if (token !== selection) return;
+  video.preload = "metadata";
   video.src = url;
   video.load();
   playback.disabled = false;
-  if (autoplay) playClip();
+  if (playWhenReady) playClip();
 }
 
 function timecode(seconds) {
@@ -73,7 +76,7 @@ function showError(message) {
 async function playClip() {
   const token = selection;
   try {
-    if (video.ended) video.currentTime = 0;
+    if (video.ended || video.currentTime >= video.duration - 0.001) video.currentTime = 0;
     await video.play();
     if (token === selection) showError('');
   } catch (cause) {
@@ -87,7 +90,8 @@ for (const card of cards) {
   card.addEventListener('click', () => {
     const id = card.dataset.clip;
     if (card.getAttribute('aria-pressed') === 'true') {
-      if (!playback.disabled) playClip();
+      if (playback.disabled) playWhenReady = true;
+      else playClip();
       return;
     }
     showError('');
