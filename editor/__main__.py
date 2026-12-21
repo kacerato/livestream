@@ -13,6 +13,11 @@ def main():
     mask.add_argument("--point", nargs=3, type=int, action="append", default=[], metavar=("X", "Y", "LABEL"))
     mask.add_argument("--box", nargs=4, type=int, metavar=("X0", "Y0", "X1", "Y1"))
     mask.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
+    protect = commands.add_parser("protect", help="Subtrair a seleção de pele ou de outra área protegida")
+    protect.add_argument("video", type=Path)
+    protect.add_argument("edit_masks", type=Path)
+    protect.add_argument("protected_masks", type=Path)
+    protect.add_argument("output_masks", type=Path)
     for name, help_text in [("edit", "Aplicar instrução com LiveEdit na GPU"),
                             ("blur", "Desfocar só a seleção na CPU"),
                             ("compose", "Compor um vídeo editado já existente usando máscaras PNG")]:
@@ -29,6 +34,9 @@ def main():
     try:
         if args.command == "mask":
             print(f"{generate_masks(args.video, args.masks, args.point, args.box, args.device)} máscaras em {args.masks}")
+        elif args.command == "protect":
+            from .protect import subtract_protection
+            print(subtract_protection(args.video, args.edit_masks, args.protected_masks, args.output_masks))
         elif args.command == "edit":
             print(edit_with_masks(args.video, args.masks, args.instruction, args.output))
         elif args.command == "blur":

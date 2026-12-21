@@ -5,6 +5,12 @@
 __pycache__/
 .pytest_cache/
 outputs/
+dist/
+.vercel/
+.modal.toml
+.env
+.env.local
+.env.*.local
 vendor/LiveEdit/wan_models/
 vendor/LiveEdit/checkpoints/
 vendor/LiveEdit/videos/

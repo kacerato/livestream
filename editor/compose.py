@@ -9,6 +9,7 @@ import tempfile
 from contextlib import ExitStack
 from dataclasses import dataclass
 from fractions import Fraction
+from io import BytesIO
 from pathlib import Path
 
 import numpy as np
@@ -94,8 +95,8 @@ def _mask_index(directory: Path, count: int) -> list[Path]:
     return expected
 
 
-def _read_mask(path: Path, size: tuple[int, int]) -> Image.Image:
-    with Image.open(path) as mask:
+def _read_mask(path: Path, size: tuple[int, int], *, contents: bytes | None = None) -> Image.Image:
+    with Image.open(path if contents is None else BytesIO(contents)) as mask:
         if mask.format != "PNG" or mask.size != size:
             raise ValueError(f"Formato ou dimensões incorretas da máscara {path.name}.")
         if mask.mode == "1":
@@ -104,7 +105,7 @@ def _read_mask(path: Path, size: tuple[int, int]) -> Image.Image:
             raise ValueError(f"A máscara {path.name} deve ser PNG de um canal.")
         if mask.mode == "P":
             return Image.fromarray((np.asarray(mask) != 0).astype(np.uint8) * 255)
-        if mask.getextrema()[1] == 1:
+        if mask.info.get("alpha_encoding") != "uint8" and mask.getextrema()[1] == 1:
             return mask.point([0] + [255] * 255)
         return mask.copy()
 
@@ -145,23 +146,30 @@ def _frame(pipe, size):
     return Image.frombytes("RGB", size, data)
 
 
-def compose_video(source: Path, edited: Path, mask_dir: Path, output: Path) -> None:
-    """Write a lossless RGB H.264 MP4 atomically. Black keeps source, white selects edit."""
+def compose_video(source: Path, edited: Path, mask_dir: Path, output: Path, *, base: Path | None = None) -> None:
+    """White selects edited pixels; black keeps base (the source by default).
+
+    All streams must have corresponding display rasters, cadence and frame count.
+    The source always supplies audio, presentation timing and pixel aspect.
+    """
     source, edited, mask_dir, output = map(Path, (source, edited, mask_dir, output))
     source, edited = source.resolve(), edited.resolve()
-    if output.resolve() in (source, edited):
+    base = source if base is None else Path(base).resolve()
+    if output.resolve() in (source, edited, base):
         raise ValueError("A saída precisa ser diferente dos arquivos de entrada.")
-    original, edit = video_info(source), video_info(edited)
+    original = video_info(source)
     size = original.width, original.height
-    if size != (edit.width, edit.height) or original.fps != edit.fps or original.frames != edit.frames:
-        raise ValueError("A edição deve corresponder às dimensões, FPS e contagem de quadros da fonte.")
+    for path in {edited, base} - {source}:
+        info = video_info(path)
+        if size != (info.width, info.height) or original.fps != info.fps or original.frames != info.frames:
+            raise ValueError("A edição e a base devem corresponder às dimensões, FPS e contagem de quadros da fonte.")
     masks = _mask_index(mask_dir, original.frames)
     audio = _probe(source, "stream=codec_name,sample_rate,channels", "a").get("streams", [])
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".compose-") as tmp:
         staged = Path(tmp) / "output.mp4"
         with ExitStack() as stack:
-            src, src_log = _decoder(stack, source)
+            src, src_log = _decoder(stack, base)
             changed, edit_log = _decoder(stack, edited)
             # Preserve the original relative audio/video offset even when video starts late.
             timescale = math.lcm(original.fps.numerator, original.start.denominator)

@@ -92,3 +92,75 @@ class ModalDispatchTests(unittest.TestCase):
                     render_video(self.session, "Trocar a cor da camisa", False, backend="modal")
                 self.assertIsNone(self.session.result)
                 self.assertEqual(list(self.root.glob("liveedit-*.mp4")), [])
+
+
+class SkinWorkflowTests(unittest.TestCase):
+    def test_two_selections_cache_independently_and_reference_is_limited_to_skin(self):
+        from PIL import ImageDraw
+        from editor.pipeline import _identity, _mask_digest
+        from editor.web import add_anchor, change_photo, generate_preview, load_source, transfer_mark
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            video = root / "ficticio.mp4"
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=s=64x48:r=5:c=tan",
+                            "-frames:v", "3", "-threads", "1", str(video)], check=True)
+            state = load_source(video, Session())
+            self.addCleanup(dispose, state)
+            add_point(state, [10, 10], True)
+            add_point(state, [30, 20], True, skin=True)
+
+            # Deterministic masks isolate the editor's caching, subtraction and
+            # references. Subtraction, tracking, encoding and video decoding run normally.
+            def selection(source, directory, points, **kwargs):
+                mask = Image.new("L", (64, 48), 0)
+                bounds = (15, 9, 47, 38) if points[0][0] == 30 else (4, 4, 59, 43)
+                ImageDraw.Draw(mask).rectangle(bounds, fill=255)
+                directory.mkdir()
+                for i in range(3):
+                    mask.save(directory / f"{i:06}.png")
+                digest = _mask_digest(sorted(directory.glob("*.png")))
+                (directory / "source.json").write_text(json.dumps({
+                    "sha256": _identity(source), "frames": 3, "masks_sha256": digest,
+                }))
+                return 3
+
+            with patch("editor.pipeline.generate_masks", side_effect=selection) as sam:
+                _, count = generate_preview(state, "cpu")
+                self.assertEqual(count, 3)
+                self.assertEqual(sam.call_count, 2)
+                with Image.open(state.masks / "000000.png") as mask:
+                    self.assertEqual(mask.getpixel((30, 20)), 0)
+                    self.assertEqual(mask.getpixel((10, 10)), 255)
+                original_edit = state.edit_masks
+                add_point(state, [3, 3], False, skin=True)
+                self.assertIsNone(state.transfer_masks)
+                self.assertTrue(original_edit.is_dir())
+                generate_preview(state, "cpu")
+                self.assertEqual(sam.call_count, 3)
+                self.assertEqual(state.transfer_masks, state.skin_masks)
+
+            photo = root / "marca.png"
+            pattern = Image.new("RGB", (32, 32), "#cfb08a")
+            ImageDraw.Draw(pattern).ellipse((10, 8, 22, 24), fill="#252549")
+            pattern.save(photo)
+            change_photo(state, photo)
+            for pt in [(1, 1), (30, 1), (30, 30), (1, 30)]:
+                add_anchor(state, pt, True)
+            for pt in [(10, 6), (54, 6), (54, 42), (10, 42)]:
+                add_anchor(state, pt, False)
+            with self.assertRaisesRegex(ValueError, "vídeo editado"):
+                transfer_mark(state, photo, use_edited=True)
+            result = Path(transfer_mark(state, photo))
+            def first(path):
+                raw = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(path), "-frames:v", "1",
+                                               "-threads", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+                return Image.frombytes("RGB", (64, 48), raw)
+            before, after = first(video), first(result)
+            self.assertNotEqual(before.getpixel((32, 24)), after.getpixel((32, 24)))
+            self.assertEqual(before.getpixel((12, 20)), after.getpixel((12, 20)))
+            change_photo(state, None)
+            self.assertFalse(result.exists())
+            self.assertEqual(state.photo_points, [])
+            self.assertEqual(state.target_points, [])
+            self.assertTrue(state.transfer_masks.is_dir())
