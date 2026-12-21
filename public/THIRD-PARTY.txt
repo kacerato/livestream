@@ -1,7 +1,0 @@
-MediaPipe Tasks Vision and the MediaPipe Pose Landmarker Lite and Face Landmarker models
-Copyright The MediaPipe Authors. Licensed under the Apache License, Version 2.0.
-A copy of the license is served at /models/LICENSE.txt.
-MediaPipe: https://github.com/google-ai-edge/mediapipe
-Body model: https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task
-Face model: https://github.com/google-ai-edge/mediapipe-samples/blob/main/examples/face_landmarker/android/app/download_tasks.gradle.kts
-Distribution used by this build: @mediapipe/tasks-vision and ptmaker-vision-models on npm.

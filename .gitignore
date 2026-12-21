@@ -1,6 +1,10 @@
-node_modules/
-dist/
-public/models/
-public/wasm/
-.npm-cache/
-*.log
+.venv*/
+.runtime/
+.cache/
+*.egg-info/
+__pycache__/
+.pytest_cache/
+outputs/
+vendor/LiveEdit/wan_models/
+vendor/LiveEdit/checkpoints/
+vendor/LiveEdit/videos/

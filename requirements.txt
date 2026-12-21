@@ -1,0 +1,4 @@
+gradio==5.50.0
+huggingface-hub>=0.33.5,<1
+numpy>=1.24,<3
+Pillow>=10,<12

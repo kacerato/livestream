@@ -1,70 +1,81 @@
-# Trama · Estúdio de movimento
+# LiveEdit com seleção por SAM 2
 
-Na saída do estúdio, a pessoa da foto de referência aparece no lugar de quem está na webcam ou no vídeo. O cenário vem da própria gravação, e o rosto, o corpo e a roupa vêm da referência. A aplicação roda em português no navegador. A foto, o vídeo e os quadros da câmera ficam no dispositivo. O servidor entrega os arquivos do site, o WebAssembly e o modelo de pose.
+Carregue um vídeo, clique na pessoa, na roupa ou no objeto e confira a seleção em verde. O SAM 2.1 acompanha essa seleção nos quadros seguintes. Você pode desfocá-la na CPU ou pedir ao LiveEdit uma alteração por texto, como mudar a cor de uma roupa, em uma GPU NVIDIA.
 
-## Experimentar
-
-1. Abra o estúdio. Uma ilustração animada permite experimentar o controle **Movimento do tecido** e visualizar o esqueleto sem usar a câmera.
-2. Carregue uma foto frontal de uma pessoa, da cabeça aos pés, com braços afastados e fundo contrastante. O estúdio detecta a pose e recorta a silhueta.
-3. Selecione a câmera e permita o acesso ou escolha um vídeo com uma pessoa em movimento. Mantenha a câmera parada e enquadre uma pessoa por vez, incluindo os pés. Confira no monitor que a referência aparece no seu lugar e que o cenário continua visível. Levante um braço e ajuste o tecido para observar a mudança na manga e na lateral do tronco. Depois, aproxime o punho da lateral da roupa e desloque-o para observar a tração local.
-4. Use tela cheia para ampliar a saída. Para transmitir, capture a janela do navegador no OBS e configure o destino da live no próprio OBS. Para uma videochamada, ative **Iniciar câmera virtual** no OBS e selecione **OBS Virtual Camera** como câmera na chamada. O navegador usa a webcam física como entrada.
+Este editor trabalha com arquivos de vídeo. Na edição por texto, o LiveEdit recebe o clipe e a instrução. O compositor usa as máscaras temporais do SAM para copiar a área editada sobre os quadros originais. Uma instrução que aumente a silhueta do objeto fica limitada à seleção. A qualidade do recorte depende dos pontos escolhidos, do movimento e das oclusões.
 
 ## Rodar localmente
 
-Requer Node.js 22.12 ou superior (Node 24 recomendado), npm e um navegador moderno com WebGL 2. O primeiro comando de instalação busca as dependências e os pesos em registry.npmjs.org. Depois da instalação, a inferência funciona sem serviços externos, chave de API ou GPU de servidor.
+No Linux, use Python 3.10, 3.11 ou 3.12 com suporte a `venv` e FFmpeg 6 ou superior com `ffprobe`, `libx264` e `libx264rgb`. Na raiz do repositório, execute:
 
-```sh
-git clone https://github.com/kacerato/livestream.git
-cd livestream
-npm ci
-npm run dev
+```bash
+bash scripts/setup-editor.sh
+.venv-editor/bin/python -m editor.web --port 3000
 ```
 
-Abra `http://localhost:3000`. Use **localhost** para permitir a webcam no computador de desenvolvimento. Para acessar de outro dispositivo, sirva o site por HTTPS.
+Abra a porta 3000 no navegador do computador onde o editor está rodando. Carregue um vídeo, marque um ou mais pontos em **Incluir** e use **Excluir** para separar o fundo. Gere a máscara e escolha a edição. A prévia verde mostra o primeiro quadro. Mudar os pontos ou o arquivo exige gerar uma nova máscara.
 
-## Rodar na nuvem
+O instalador prepara os ambientes Python do editor e do SAM, verifica os hashes dos pesos e deixa o modelo em `.runtime/sam2.1-hiera-tiny/`. Depois da instalação, o SAM pode trabalhar offline. Para usar pesos já convertidos, defina `SAM2_MODEL` com o caminho absoluto de um diretório compatível com `Sam2VideoModel` e `Sam2VideoProcessor`. No Linux, o instalador padrão utiliza PyTorch para CPU.
 
-**Site estático com HTTPS.** No Render, crie um Blueprint a partir deste repositório e selecione a branch `main`. O arquivo `render.yaml` configura o build e publica a pasta `dist`. Em outro provedor de sites estáticos, configure Node 24, use `npm ci --include=dev && npm test && npm run build` e publique `dist/` na raiz do domínio. Sirva arquivos `.wasm` como `application/wasm`.
+## Editar por texto em um servidor NVIDIA
 
-**Servidor Node.** Na raiz do checkout, execute:
+O instalador de inferência requer Linux x86_64, uma GPU NVIDIA Ampere ou posterior com BF16, driver compatível, compilador C++, Python 3.10 com headers e o CUDA Toolkit de desenvolvimento 11.8, 12.6 ou 12.8. Ele prepara um ambiente separado com PyTorch 2.7.1, compila FlashAttention 2, testa um kernel na GPU e baixa os pesos oficiais do Wan 2.1 e do LiveEdit. A primeira instalação requer acesso ao Hugging Face. As revisões e os hashes dos pesos ficam registrados em `.runtime/liveedit/revisions.json`.
 
-```sh
-npm ci --include=dev
-npm test
-npm run build
-npm start
+```bash
+bash scripts/setup-editor.sh
+bash scripts/setup-liveedit-gpu.sh --check
+bash scripts/setup-liveedit-gpu.sh
+.venv-editor/bin/python -m editor doctor
+.venv-editor/bin/python -m editor.web --host 0.0.0.0 --port 3000
 ```
 
-O servidor escuta em `0.0.0.0:3000` e aceita as variáveis opcionais `HOST` e `PORT`. Coloque o endpoint atrás do HTTPS do provedor. A câmera usada será a do dispositivo de quem abriu a página. Em um ambiente Codex com encaminhamento SSH, encaminhe a porta remota 3000 para a mesma porta local e abra o endereço localhost no seu navegador.
+Em uma nuvem com encaminhamento privado, encaminhe a porta 3000 para acessar a interface. **Editar com LiveEdit** usa a GPU para gerar o vídeo. O SAM continua disponível na CPU. A configuração de inicialização do Codex Cloud usa a mesma porta.
 
-**Contêiner.** Na raiz do projeto:
+## Usar uma GPU da Modal
 
-```sh
-docker build -t trama-livestream .
-docker run --rm -p 3000:3000 trama-livestream
+O cliente roda nesta máquina e envia o vídeo selecionado, as máscaras e a instrução para uma função com uma H100 na sua conta Modal. A primeira execução constrói a imagem CUDA e baixa os pesos na infraestrutura da Modal. A compilação com H100 e as inferências podem gerar cobrança. A imagem pode ser reutilizada nos trabalhos seguintes.
+
+Na sua máquina, a partir do checkout Git, instale o cliente e configure o perfil. O comando de autenticação abaixo solicita o novo token interativamente:
+
+```bash
+python3 -m venv .venv-modal
+.venv-modal/bin/python -m pip install -r requirements-modal.txt
+.venv-modal/bin/modal token set --profile kacerato
+.venv-modal/bin/modal token info --profile kacerato
 ```
 
-No Codex Cloud, se o proxy usar a CA da sessão, construa com `docker build --secret id=proxy_ca,src="$CODEX_PROXY_CERT" -t trama-livestream .`. A CA fica disponível apenas na etapa de instalação.
+No Codex Cloud, use os campos seguros `MODAL_TOKEN_ID` e `MODAL_TOKEN_SECRET` se preferir fornecer as credenciais ao processo. A conexão precisa alcançar a API da Modal para autenticar e iniciar a GPU. Com credenciais de ambiente, o argumento de perfil é opcional.
 
-## Como o corpo e a roupa se movem
+Para usar a interface com esse backend, inicie `MODAL_PROFILE=kacerato .venv-editor/bin/python -m editor.web --port 3000 --backend modal`. Para rodar um único clipe diretamente:
 
-Em cada quadro de entrada, o Trama captura a imagem, a pose e a máscara da mesma pessoa no mesmo instante. Fora da silhueta mantém o vídeo. Dentro dela, recupera pixels do cenário vistos anteriormente ou estima o preenchimento pelas cores vizinhas. Quando as bordas do fundo se alinham dos dois lados da silhueta, o preenchimento tenta dar continuidade a essas linhas. Desenha a referência sobre o fundo reconstruído. Se perder a pose, mantém a última composição válida até recuperar o rastreamento.
+```bash
+.venv-modal/bin/modal run --profile kacerato scripts/modal_edit.py::main \
+  --video vendor/LiveEdit/test_cases/test.mp4 --box '512,0,1068,393' \
+  --instruction "Turn the large strawberry blue." --output outputs/morango-modal.mp4
+```
 
-O MediaPipe Pose Landmarker Lite estima 33 pontos e uma máscara da pessoa na foto. Cada vértice de uma malha triangular recebe pesos dos segmentos corporais vizinhos. A cada pose recebida, o renderizador reposiciona esses vértices, ordena os triângulos pela profundidade estimada e desenha sobre eles a textura original. Nas articulações, a malha gira em torno do cotovelo ou joelho para conservar a espessura do membro durante a dobra. As cores próximas à silhueta ajudam a separar a roupa do fundo da foto. A altura de cada punho em relação ao tronco influencia a tração aplicada ao tecido do mesmo lado. A proximidade do punho com a lateral da roupa também desloca a malha localmente. O efeito usa a posição do punho no plano da foto, sem rastrear a pinça dos dedos.
+Você também pode passar `--masks outputs/morango` no lugar de `--box` para reutilizar uma seleção feita pelo SAM. O lote aceita até 480 quadros e 192 MiB de entrada somando vídeo e máscaras. Escolha um novo nome de saída para cada execução.
 
-Quando há um rosto detectável na foto e no quadro, o Face Landmarker fornece pontos para alinhar os traços da referência ao movimento da cabeça e do rosto. A resolução dos rostos e a oclusão limitam o detalhe. Um filtro temporal atenua a oscilação de pontos quase parados e reduz a suavização quando o gesto ganha velocidade. O filtro reinicia quando perde a pessoa ou quando há um salto no vídeo.
+## Usar pela linha de comando
 
-O estúdio processa os quadros decodificados na resolução da fonte, até 960 pixels no lado maior. Usa WebGL para desenhar os triângulos em lote quando disponível, com Canvas 2D como alternativa. A fluidez depende do dispositivo, da resolução e da detecção de rosto.
+As coordenadas são pixels do primeiro quadro, na orientação exibida. O ponto positivo usa o rótulo `1` e o negativo usa `0`. Também é possível usar uma caixa. Este exemplo seleciona o morango atrás das groselhas no clipe incluído pelo projeto original:
 
-É uma deformação 2D de uma única vista. Com câmera em movimento ou fundo nunca visto, o preenchimento atrás da pessoa pode borrar ou deixar vestígios nas bordas. Braços cruzados, giros completos ou partes ocultas na foto podem esticar a textura. O controle de tecido é uma aproximação visual. Dobras novas, o verso da roupa e a física específica de cada material exigiriam outra representação. Com a webcam fixa, clique em **Capturar cenário vazio**, saia do quadro e volte quando a captura for confirmada. Isso fornece os pixels reais que estavam atrás do seu corpo e melhora a troca com roupas de larguras diferentes. A saída de transmissão é a janela renderizada no navegador.
+```bash
+VIDEO=vendor/LiveEdit/test_cases/test.mp4
+PY=.venv-editor/bin/python
+"$PY" -m editor mask "$VIDEO" outputs/morango --box 512 0 1068 393 \
+  --point 810 145 1 --point 710 182 1 --point 750 353 0 --point 910 328 0
+"$PY" -m editor blur "$VIDEO" outputs/morango outputs/desfoque.mp4
+"$PY" -m editor edit "$VIDEO" outputs/morango outputs/morango-azul.mp4 \
+  --instruction "Turn the large strawberry blue."
+```
 
-## Ferramentas avaliadas
+Cada seleção fica em seu próprio diretório, com um PNG por quadro e um manifesto associado ao arquivo de origem. Para compor um vídeo candidato já editado, use `python -m editor compose ORIGINAL CANDIDATO PASTA_DE_MASCARAS SAIDA.mp4` no ambiente do editor. Fonte e candidato devem ter dimensões, taxa de quadros constante e contagem iguais.
 
-- O Deep-Live-Cam usa foto e vídeo para troca facial. Serviu de referência para o fluxo de câmera. [Projeto](https://github.com/hacksider/Deep-Live-Cam)
-- O MediaPipe fornece o detector de corpo e a máscara usados aqui. O pacote npm de modelos distribui cópias dos modelos de corpo e rosto. O preparo confere os dois arquivos pelos SHA-256 publicados pelo Google. [Pose Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker/web_js) · [Manifesto do modelo](https://github.com/google-ai-edge/mediapipe-samples/blob/7046a547830ca51d9a94cee1cf712e65639737b3/examples/pose_landmarker/android/app/download_tasks.gradle.kts)
-- O Pose Animator demonstra animação por esqueleto com personagens SVG preparados. O Trama vincula os pontos à textura da foto enviada. [Projeto](https://github.com/yemount/pose-animator)
-- O Moore-AnimateAnyone combina referência e sequência de poses para gerar clipes com GPU. É uma alternativa para explorar renderização generativa offline. [Projeto](https://github.com/MooreThreads/Moore-AnimateAnyone)
+O MP4 de composição usa H.264 RGB sem perdas para preservar os pixels decodificados fora da máscara e copia as faixas de áudio compatíveis da fonte. Para um aparelho que exija H.264 em YUV 4:2:0, gere uma cópia de reprodução com `ffmpeg -i saida.mp4 -c:v libx264 -pix_fmt yuv420p -c:a aac reproducao.mp4`. Se o vídeo tiver taxa variável, normalize-o antes de marcar a seleção, por exemplo com `ffmpeg -i celular.mov -vf fps=30 -c:v libx264 -c:a aac entrada.mp4`.
 
-## Verificar a instalação
+## Verificação e fontes
 
-`npm test` executa os testes do renderizador. Após o build, abra o site, experimente a demonstração, carregue uma foto e selecione um vídeo de movimento. O cenário deve acompanhar o vídeo e a referência deve ocupar o lugar da pessoa original. Ao perder a pose, confira que a imagem original não entra como substituta da composição. Ative o esqueleto para distinguir perda de rastreamento de distorção da malha. Se o detector falhar ao carregar, confira o suporte a WebGL 2 e se o site serve as pastas `/models/` e `/wasm/` geradas por `npm ci`.
+Rode `.venv-editor/bin/python -m unittest discover -s tests -v` para testar o compositor, a associação das máscaras à fonte, o adaptador de inferência e os estados da interface. Os testes de alinhamento do adaptador usam uma saída controlada. Para verificar a geração neural, é preciso executar uma edição por texto e inspecionar o MP4 em uma máquina com GPU e pesos instalados.
+
+O código original está em `vendor/LiveEdit/`, na revisão `77a9fcc6ee2e2d84d232877e4494f9e8c563514a`, com a licença Apache 2.0 do projeto. Os pesos são baixados pelo instalador. [Código do LiveEdit](https://github.com/cp-cp/LiveEdit) · [Checkpoint LiveEdit](https://huggingface.co/cp-cp/LiveEdit) · [Base Wan 2.1](https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B) · [Segment Anything 2](https://github.com/facebookresearch/sam2)
