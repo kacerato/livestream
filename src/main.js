@@ -1,6 +1,7 @@
 import { createTracker } from './tracking.js'
 import { renderPose } from './warp.js'
 import { createSceneCompositor } from './scene.js'
+import { createMotionFilter } from './motion.js'
 import { referencePose, demoPose } from './demo.js'
 
 const byId = id => document.getElementById(id)
@@ -79,10 +80,13 @@ function selectSource(selected) {
   updateTransport()
 }
 
-function setFormat(aspect) {
+function setFormat(aspect, longEdge = 960) {
   liveAspect = aspect
-  canvas.width = Math.max(1, Math.round(960 * Math.min(1, aspect)))
-  canvas.height = Math.max(1, Math.round(960 * Math.min(1, 1 / aspect)))
+  const width = Math.max(1, Math.round(longEdge * Math.min(1, aspect)))
+  const height = Math.max(1, Math.round(longEdge * Math.min(1, 1 / aspect)))
+  // Assigning even the same dimensions clears the last composition during a loop.
+  if (canvas.width !== width) canvas.width = width
+  if (canvas.height !== height) canvas.height = height
   needsDraw = true
 }
 
@@ -143,7 +147,8 @@ function checkBackgroundCapture(scene, hasPerson, now) {
 function resetScene(entry) {
   const {video} = entry
   if (!video.videoHeight || !video.videoWidth) return
-  setFormat(video.videoWidth / video.videoHeight)
+  const longEdge = Math.min(960, Math.max(video.videoWidth, video.videoHeight))
+  setFormat(video.videoWidth / video.videoHeight, longEdge)
   const {width, height} = canvas
   captureBackground.disabled = false
   if (source === 'camera') byId('source-detail').textContent = cameraHint
@@ -152,6 +157,7 @@ function resetScene(entry) {
     background: canvasContext(width, height),
     output: canvasContext(width, height),
     face: null,
+    motion: createMotionFilter(),
     compositor: createSceneCompositor(),
   }
   lastPose = null
@@ -193,6 +199,7 @@ function stopMedia() {
   const entry = currentMedia
   currentMedia = null
   if (!entry) return
+  if (entry.frameCallback != null) entry.video.cancelVideoFrameCallback(entry.frameCallback)
   entry.video.pause()
   entry.stream?.getTracks().forEach(track => track.stop())
   entry.video.srcObject = null
@@ -245,6 +252,19 @@ function cameraError(err) {
   return err.message || 'Falha ao iniciar a câmera.'
 }
 
+// currentTime can advance between decoded frames, especially for low-fps clips.
+function watchDecodedFrames(entry) {
+  const video = entry.video
+  if (!video.requestVideoFrameCallback) return
+  entry.mediaTime = video.currentTime
+  const presented = (_, metadata) => {
+    if (currentMedia !== entry) return
+    entry.mediaTime = metadata.mediaTime
+    entry.frameCallback = video.requestVideoFrameCallback(presented)
+  }
+  entry.frameCallback = video.requestVideoFrameCallback(presented)
+}
+
 async function startMedia(kind, file) {
   const token = ++sourceRequest
   stopMedia()
@@ -291,6 +311,7 @@ async function startMedia(kind, file) {
     source = kind
     paused = false
     resetScene(entry)
+    watchDecodedFrames(entry)
     const resetForMediaChange = () => {
       if (token === sourceRequest) resetScene(entry)
     }
@@ -318,8 +339,8 @@ async function tick(now) {
   const token = sourceRequest
   if ((source === 'camera' || source === 'video') && entry && !paused) {
     const v = entry.video
-    const frameTime = v.currentTime
-    if (v.readyState >= 2 && !v.seeking && frameTime !== lastVideoTime && now - lastDetection >= 55) {
+    const frameTime = entry.mediaTime ?? v.currentTime
+    if (v.readyState >= 2 && !v.seeking && frameTime !== lastVideoTime && now - lastDetection >= 28) {
       if (frameTime < lastVideoTime) resetScene(entry)
       const scene = entry.scene
       lastVideoTime = frameTime
@@ -334,13 +355,16 @@ async function tick(now) {
           // An empty mask paired with stale pose points cannot hide the input person.
           const hasSilhouette = result?.mask?.data.some(confidence => confidence >= 0.5)
           if (result?.landmarks && hasSilhouette && scene.compositor.drawBackground(scene.background, scene.frame.canvas, result.mask)) {
-            lastPose = result.landmarks
-            scene.face = result.face ?? null
+            const stable = scene.motion.update(result, frameTime * 1000, canvas.width, canvas.height)
+            lastPose = stable.landmarks
+            scene.face = stable.face ?? null
             rendered = draw()
           }
           if (!rendered) {
             // Keep the previous composed pixels until a full replacement is available.
             lastPose = null
+            scene.face = null
+            scene.motion.reset()
             needsDraw = false
             if (!paused) setStatus('Procurando pose', 'busy')
             setNotice('Rastreamento interrompido. Enquadre uma pessoa de corpo inteiro.')

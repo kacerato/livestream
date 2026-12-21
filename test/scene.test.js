@@ -79,3 +79,44 @@ test('missing or mismatched masks leave output unchanged; fully occluded first f
   assert.notDeepEqual(rgb(out, 9, 9), person);
   assert.equal(out.data[(9 * 18 + 9) * 4 + 3], 255);
 });
+
+test('directional first-frame fill continues rails and the floor seam across a narrower avatar', () => {
+  const w = 320, h = 180;
+  const ellipse = (x, y) => ((x - 0.55) / 0.18) ** 2 + ((y - 0.57) / 0.35) ** 2;
+  const room = frame(w, h, (x, y) => {
+    const u = (x + 0.5) / w, v = (y + 0.5) / h;
+    const brightness = v > 0.73 ? 145 : 192;
+    if (Math.abs(v - 0.53) < 0.008 || Math.abs(u - 0.645) < 0.006) return [37, 42, 49];
+    return [brightness + 21 * u, brightness + 19 * v, brightness + 12 * u + 9 * v];
+  });
+  const mask = matte(128, 128, (x, y) => ellipse((x + 0.5) / 128, (y + 0.5) / 128) < 1);
+  function withoutPerson(foreground) {
+    const input = frame(w, h, (x, y) => {
+      if (ellipse((x + 0.5) / w, (y + 0.5) / h) < 1) return foreground;
+      const start = (w * y + x) * 4;
+      return room.data.subarray(start, start + 3);
+    });
+    const out = target(w, h);
+    createSceneCompositor().drawBackground(out, input, mask);
+    return out.data;
+  }
+
+  const result = withoutPerson([252, 0, 199]);
+  // The matte must not blend pixels from the source body into the scene.
+  assert.deepEqual(result, withoutPerson([0, 255, 0]));
+  let error = 0, samples = 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const d = ellipse((x + 0.5) / w, (y + 0.5) / h);
+    const start = (w * y + x) * 4;
+    if (d > 1.6) {
+      for (let k = 0; k < 4; k++) assert.equal(result[start + k], room.data[start + k]);
+    }
+    if (d <= 0.62 || d >= 1) continue;
+    // A slimmer replacement leaves this outer part of the source silhouette exposed.
+    for (let k = 0; k < 3; k++) {
+      error += Math.abs(result[start + k] - room.data[start + k]);
+      samples++;
+    }
+  }
+  assert.ok(error / samples < 4, 'the revealed strip should match the room within four levels per channel on average');
+});

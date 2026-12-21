@@ -1,3 +1,5 @@
+import { drawTextureMesh } from './texture-mesh.js';
+
 // The texture, skeleton binding and transparent-cell map only change on reference upload.
 const bindings = new WeakMap();
 const mix = (a, b, weight = 0.5) => a && b && ({
@@ -22,6 +24,8 @@ function skeleton(landmarks, w, h, xOffset = 0, yOffset = 0) {
   points[37] = mix(points[23], points[24], 0.18);
   points[38] = mix(points[11], points[12], 0.82);
   points[39] = mix(points[23], points[24], 0.82);
+  points[40] = mix(points[17], points[19]) || points[19] || points[17] || points[21];
+  points[41] = mix(points[18], points[20]) || points[20] || points[18] || points[22];
   return points;
 }
 
@@ -32,21 +36,321 @@ const bones = [
   { ends: [38, 39], radius: 0.23 }, { ends: [11, 12], radius: 0.22 },
   { ends: [23, 24], radius: 0.24 }, { ends: [33, 35], radius: 0.42 },
   { ends: [11, 13], radius: 0.18 }, { ends: [13, 15], radius: 0.15, parent: 6 },
-  { ends: [15, 19], radius: 0.13, parent: 7 },
+  { ends: [15, 40], radius: 0.16, parent: 7, tips: [17, 19, 21] },
   { ends: [12, 14], radius: 0.18 }, { ends: [14, 16], radius: 0.15, parent: 9 },
-  { ends: [16, 20], radius: 0.13, parent: 10 },
+  { ends: [16, 41], radius: 0.16, parent: 10, tips: [18, 20, 22] },
   { ends: [23, 25], radius: 0.25 }, { ends: [25, 27], radius: 0.18, parent: 12 },
-  { ends: [27, 31], radius: 0.15, parent: 13 },
+  { ends: [27, 31], radius: 0.18, parent: 13, tips: [29, 31] },
   { ends: [24, 26], radius: 0.25 }, { ends: [26, 28], radius: 0.18, parent: 15 },
-  { ends: [28, 32], radius: 0.15, parent: 16 },
+  { ends: [28, 32], radius: 0.18, parent: 16, tips: [30, 32] },
 ];
 
-function boneWeight(x, y, a, b, radius) {
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  const t = clamp(((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy || 1), 0, 1);
-  const distance2 = (x - a.x - t * dx) ** 2 + (y - a.y - t * dy) ** 2;
-  return 1 / (0.22 + distance2 / (radius * radius)) ** 2;
+// Parent bone, child bone, proximal landmark, hinge, distal landmark, blend
+// radius in shoulder spans. At the roots the collarbone/pelvis starts at its midpoint.
+const hinges = [
+  [3, 6, 33, 11, 13, 0.235], [3, 9, 33, 12, 14, 0.235],
+  [4, 12, 34, 23, 25, 0.54], [4, 15, 34, 24, 26, 0.54],
+  [6, 7, 11, 13, 15, 0.22], [7, 8, 13, 15, 40, 0.13],
+  [9, 10, 12, 14, 16, 0.22], [10, 11, 14, 16, 41, 0.13],
+  [12, 13, 23, 25, 27, 0.25], [13, 14, 25, 27, 31, 0.17],
+  [15, 16, 24, 26, 28, 0.25], [16, 17, 26, 28, 32, 0.17],
+];
+
+function smooth(t) {
+  const x = clamp(t, 0, 1);
+  return x * x * (3 - 2 * x);
+}
+
+function jointRegions(ref, width) {
+  const regions = [];
+  for (const [parent, child, a, j, b, r] of hinges) {
+    if (!ref[a] || !ref[j] || !ref[b]) continue;
+    const pa = length(ref[a], ref[j]), pb = length(ref[b], ref[j]);
+    if (pa < 0.5 || pb < 0.5) continue;
+    const sx = (ref[j].x - ref[a].x) / pa, sy = (ref[j].y - ref[a].y) / pa;
+    let tx = sx + (ref[b].x - ref[j].x) / pb;
+    let ty = sy + (ref[b].y - ref[j].y) / pb;
+    const norm = Math.hypot(tx, ty);
+    if (norm < 0.12) { tx = sx; ty = sy; } else { tx /= norm; ty /= norm; }
+    regions.push({ parent, child, joint: ref[j], tx, ty, radius: Math.min(width * r, pa * (parent <= 4 ? 1.3 : 0.56), pb * (parent <= 4 ? 0.87 : 0.56)) });
+  }
+  return regions;
+}
+
+function sourceBones(ref, bodyWidth) {
+  return bones.flatMap(({ ends: [a, b], radius }, i) => {
+    if (!ref[a] || !ref[b]) return [];
+    const start = ref[a], dx = ref[b].x - start.x, dy = ref[b].y - start.y;
+    return [{ i, start, dx, dy, dz: ref[b].z - start.z,
+      invLength2: 1 / (dx * dx + dy * dy || 1), invRadius2: 1 / (radius * bodyWidth) ** 2 }];
+  });
+}
+
+function locate(x, y, bone) {
+  const dx = x - bone.start.x, dy = y - bone.start.y;
+  const t = clamp((dx * bone.dx + dy * bone.dy) * bone.invLength2, 0, 1);
+  const d = ((dx - t * bone.dx) ** 2 + (dy - t * bone.dy) ** 2) * bone.invRadius2;
+  const z = bone.start.z + t * bone.dz;
+  // Break close, overlapping capsule assignments in favor of the foreground
+  // surface in the reference, without attracting distant pixels to the hands.
+  const score = d + clamp(z, -1, 1) * 0.35 / (1 + d);
+  return { t, d, score };
+}
+
+function ownerAt(x, y, segments) {
+  let score = Infinity, owner = 0;
+  for (const bone of segments) {
+    const hit = locate(x, y, bone);
+    if (score > hit.score) {
+      score = hit.score;
+      owner = bone.i;
+    }
+  }
+  return owner;
+}
+
+function pelvisFrame(ref, width) {
+  if (!ref[33] || !ref[34] || !ref[25] || !ref[26]) return null;
+  const dy = length(ref[33], ref[34]), dx = length(ref[23], ref[24]);
+  if (Math.min(dx, dy) < 1) return null;
+  const downX = (ref[34].x - ref[33].x) / dy, downY = (ref[34].y - ref[33].y) / dy;
+  for (const [hip, knee] of [[23, 25], [24, 26]]) {
+    const leg = length(ref[hip], ref[knee]);
+    if ((ref[knee].x - ref[hip].x) * downX + (ref[knee].y - ref[hip].y) * downY < 0.42 * leg) return null;
+  }
+  return { center: ref[34], left: ref[23], right: ref[24], width, downX, downY,
+    acrossX: (ref[23].x - ref[24].x) / dx, acrossY: (ref[23].y - ref[24].y) / dx };
+}
+
+function pelvicBlend(x, y, pelvis) {
+  const { center, downX, downY, acrossX, acrossY, width } = pelvis;
+  const px = (x - center.x) / width, py = (y - center.y) / width;
+  const down = px * downX + py * downY, across = px * acrossX + py * acrossY;
+  if (down < -0.37 || down >= 1.15 || Math.abs(across) > 0.83) return null;
+  // The upper trousers stay connected over the pelvis. The blend between
+  // thighs narrows continuously to the inseam and ends before the knees.
+  const band = Math.max(0.008, 0.38 * (1 - smooth((down - 0.2) / 0.75)));
+  const side = smooth(0.5 + across / (2 * band));
+  const flex = smooth((down + 0.27) / 1.05);
+  return { side, flex, left: pelvis.left, right: pelvis.right };
+}
+
+function bindPoint(x, y, owner, segments, regions, seams, bodyWidth, pelvis) {
+  let nearest = null, dist = 1.5;
+  for (const region of regions) {
+    // The visible trunk forms one continuous surface under a lifted arm.
+    // Apply root rotation to the sleeve/leg chart only.
+    const matchesParent = owner >= 6 && owner === region.parent;
+    if (!matchesParent && owner !== region.child) continue;
+    const ratio = Math.hypot(x - region.joint.x, y - region.joint.y) / region.radius;
+    if (ratio < dist) {
+      nearest = region;
+      dist = ratio;
+    }
+  }
+  let influences, pivot;
+  if (nearest) {
+    const { parent, child, tx, ty, joint, radius } = nearest;
+    // Both parts meet at the same point. Vary the joint angle across the bend
+    // and stay on this anatomical chain even if another limb touches it.
+    let blend = smooth(0.5 + ((x - joint.x) * tx + (y - joint.y) * ty) / (2 * radius));
+    const edge = smooth((dist - 0.9) / 0.6);
+    blend += ((owner === child ? 1 : 0) - blend) * edge;
+    influences = [{ i: parent, w: 1 - blend }, { i: child, w: blend }];
+    pivot = joint;
+  } else if (owner <= 5) {
+    influences = segments.filter(bone => bone.i <= 5).map(bone => ({
+      i: bone.i, w: 1 / (0.16 + locate(x, y, bone).d) ** 2,
+    }));
+    const total = influences.reduce((sum, item) => sum + item.w, 0);
+    for (const inf of influences) inf.w /= total;
+  } else {
+    influences = [{ i: owner, w: 1 }];
+  }
+  for (const inf of influences) inf.t = locate(x, y, segments.find(s => s.i === inf.i)).t;
+  const seamWeights = seams.map(seam => seam
+    ? Math.max(0, 1 - Math.hypot(x - seam.x, y - seam.y) / bodyWidth) ** 2 : 0);
+  const garment = pelvis && (owner <= 4 || owner === 12 || owner === 15)
+    ? pelvicBlend(x, y, pelvis) : null;
+  return { x, y, influences, pivot, seamWeights, garment };
+}
+
+// Grow centerline labels through connected foreground, with a higher traversal
+// cost across color edges. A nearby hand cannot borrow a strip of pants through
+// transparent space, even when they almost touch in the reference.
+function anatomicalMap(image, w, h, segments) {
+  const factor = Math.min(1, 360 / Math.max(w, h));
+  const cols = Math.ceil(w * factor), rows = Math.ceil(h * factor);
+  const rgba = occupancy(image, cols, rows);
+  if (!rgba) return null;
+  const count = cols * rows, labels = new Int8Array(count).fill(-1);
+  const costs = new Float32Array(count).fill(Infinity);
+  const radii = [];
+  for (const bone of segments) radii[bone.i] = Math.sqrt(bone.invRadius2);
+  // Bucketed shortest paths: edge lengths are positive integer costs.
+  const buckets = [];
+  let last = 0;
+  const queue = (p, cost, bone) => {
+    labels[p] = bone;
+    costs[p] = cost;
+    (buckets[cost] ??= []).push(p);
+    last = Math.max(last, cost);
+  };
+  for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+    const p = y * cols + x;
+    if (rgba[p * 4 + 3] < 48) continue;
+    const px = (x + 0.5) * w / cols, py = (y + 0.5) * h / rows;
+    let best = Infinity, owner = -1;
+    for (const bone of segments) {
+      const hit = locate(px, py, bone);
+      if (hit.d < 0.14 && hit.score < best) { best = hit.score; owner = bone.i; }
+    }
+    if (owner >= 0) queue(p, Math.round(16 * Math.max(0, best)), owner);
+  }
+  const neighbors = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+  for (let cost = 0; cost <= last; cost++) {
+    for (const p of buckets[cost] || []) {
+      if (cost !== costs[p]) continue;
+      const x = p % cols, y = Math.floor(p / cols), owner = labels[p];
+      for (const [dx, dy] of neighbors) {
+        const xx = x + dx, yy = y + dy;
+        if (xx < 0 || xx >= cols || yy < 0 || yy >= rows) continue;
+        const q = yy * cols + xx;
+        if (rgba[q * 4 + 3] < 48) continue;
+        let contrast = 0;
+        for (let k = 0; k < 3; k++) contrast += Math.abs(rgba[4 * p + k] - rgba[4 * q + k]);
+        const step = Math.max(1, Math.round((2 + contrast * 0.08) * w / cols * radii[owner] * 28));
+        if (cost + step < costs[q]) queue(q, cost + step, owner);
+      }
+    }
+  }
+  const at = (x, y) => {
+    const col = clamp(Math.floor(x * cols / w), 0, cols - 1);
+    const row = clamp(Math.floor(y * rows / h), 0, rows - 1);
+    const index = row * cols + col;
+    if (labels[index] >= 0) return labels[index];
+    // Allow triangles straddling the silhouette to inherit the adjacent visible
+    // surface. Their centers often lie in a thin transparent gap between parts.
+    let distance = 10, nearest = -1;
+    for (let yy = Math.max(0, row - 3); yy <= Math.min(rows - 1, row + 3); yy++) {
+      for (let xx = Math.max(0, col - 3); xx <= Math.min(cols - 1, col + 3); xx++) {
+        const d = (xx - col) ** 2 + (yy - row) ** 2, part = labels[yy * cols + xx];
+        if (part >= 0 && d < distance) { nearest = part; distance = d; }
+      }
+    }
+    return nearest;
+  };
+  return { at, cols, rows, labels, rgba };
+}
+
+const family = bone => bone < 6 ? 0 : 1 + Math.floor((bone - 6) / 3);
+
+// Use pixel masks in a common atlas instead of cutting the texture at triangle
+// edges. Each chart can move independently without leaving triangular notches.
+function makeAtlas(image, map, width, height, pelvis, padding) {
+  if (!map) return null;
+  const { cols, rows, labels, rgba } = map;
+  const charts = [];
+  for (let part = 0; part < 5; part++) {
+    const mask = new OffscreenCanvas(cols, rows);
+    const ctx = mask.getContext('2d');
+    const matte = ctx.createImageData(cols, rows);
+    const coverage = new Uint8Array(cols * rows);
+    let minCol = cols, maxCol = -1, minRow = rows, maxRow = -1;
+    for (let y = 0; y < rows; y++) {
+      for (let x = 0; x < cols; x++) {
+        let selected = 0, total = 0;
+        for (let j = Math.max(0, y - 1); j <= Math.min(rows - 1, y + 1); j++) {
+          for (let i = Math.max(0, x - 1); i <= Math.min(cols - 1, x + 1); i++) {
+            const index = j * cols + i;
+            if (labels[index] < 0) continue;
+            const weight = (x === i ? 2 : 1) * (y === j ? 2 : 1) * rgba[4 * index + 3];
+            if (family(labels[index]) === part) selected += weight;
+            total += weight;
+          }
+        }
+        const index = y * cols + x;
+        const owner = labels[index];
+        // The pelvis continues underneath both upper legs. Preserve that shared
+        // piece of fabric so separating the thighs does not uncover a V-shaped gap.
+        if (part === 0 && pelvis && (owner === 12 || owner === 15)) {
+          const px = ((x + 0.5) * width / cols - pelvis.center.x) / pelvis.width;
+          const py = ((y + 0.5) * height / rows - pelvis.center.y) / pelvis.width;
+          const along = px * pelvis.downX + py * pelvis.downY;
+          const across = Math.abs(px * pelvis.acrossX + py * pelvis.acrossY);
+          const overlap = smooth((1 - along) / 0.27) * smooth((0.84 - across) / 0.15);
+          selected = Math.max(selected, total * overlap);
+        }
+        if (!selected) continue;
+        // A narrow feathered overlap preserves the original alpha on rest seams.
+        const alpha = Math.round(255 * smooth((selected / total - 0.15) / 0.42));
+        if (!alpha) continue;
+        coverage[index] = alpha;
+        matte.data[4 * index + 3] = alpha;
+        minCol = Math.min(minCol, x);
+        maxCol = Math.max(maxCol, x);
+        minRow = Math.min(minRow, y);
+        maxRow = Math.max(maxRow, y);
+      }
+    }
+    if (maxCol < 0) continue;
+    ctx.putImageData(matte, 0, 0);
+    const left = Math.max(0, Math.floor((minCol - 1) * width / cols));
+    const right = Math.min(width, Math.ceil((maxCol + 2) * width / cols));
+    const top = Math.max(0, Math.floor((minRow - 1) * height / rows));
+    const bottom = Math.min(height, Math.ceil((maxRow + 2) * height / rows));
+    charts.push({ part, mask, coverage, left, top, width: right - left, height: bottom - top });
+  }
+  if (!charts.length) return null;
+  const packWidth = Math.max(32, 2 * Math.max(...charts.map(chart => chart.width + 2 * padding)));
+  let u = 0, v = 0, rowHeight = 0;
+  for (const chart of charts) {
+    if (u + chart.width + 2 * padding > packWidth) {
+      u = 0;
+      v += rowHeight;
+      rowHeight = 0;
+    }
+    chart.u = u + padding;
+    chart.v = v + padding;
+    u += chart.width + 2 * padding;
+    rowHeight = Math.max(rowHeight, chart.height + 2 * padding);
+  }
+  const texture = new OffscreenCanvas(packWidth, v + rowHeight);
+  const ctx = texture.getContext('2d');
+  const offsets = [];
+  for (const chart of charts) {
+    const { left, top, u, v, mask } = chart;
+    offsets[chart.part] = { x: u - left, y: v - top };
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(u, v, chart.width, chart.height);
+    ctx.clip();
+    ctx.drawImage(image, left, top, chart.width, chart.height, u, v, chart.width, chart.height);
+    ctx.globalCompositeOperation = 'destination-in';
+    ctx.drawImage(mask, u - left, v - top, width, height);
+    ctx.restore();
+  }
+  function touches(chart, left, top, right, bottom) {
+    const minCol = clamp(Math.floor(left * cols / width) - 1, 0, cols - 1);
+    const maxCol = clamp(Math.ceil(right * cols / width) + 1, 0, cols - 1);
+    const minRow = clamp(Math.floor(top * rows / height) - 1, 0, rows - 1);
+    const maxRow = clamp(Math.ceil(bottom * rows / height) + 1, 0, rows - 1);
+    for (let y = minRow; y <= maxRow; y++) {
+      for (let x = minCol; x <= maxCol; x++) {
+        if (chart.coverage[y * cols + x]) return true;
+      }
+    }
+    return false;
+  }
+  return { texture, charts, touches, offsets };
+}
+
+function textureCoordinates(points, atlas) {
+  if (!atlas) return points;
+  return points.map(point => {
+    const offset = atlas.offsets[point.part];
+    return { x: point.x + offset.x, y: point.y + offset.y };
+  });
 }
 
 function occupancy(image, cols, rows) {
@@ -84,49 +388,76 @@ function bind(image, landmarks, w, h) {
     }
   }
   const alpha = occupancy(texture, cols, rows);
-  const vertices = [];
+  const vertices = [], triangles = [], vertexCache = new Map();
   const seams = [mix(ref[11], ref[23], 0.67), mix(ref[12], ref[24], 0.67)];
-  for (let row = 0; row <= rows; row++) {
-    for (let col = 0; col <= cols; col++) {
-      const x = col * w / cols;
-      const y = row * h / rows;
-      const influences = [];
-      for (const [i, { ends: [j, k], radius }] of bones.entries()) {
-        if (ref[j] && ref[k]) influences.push({ i, w: boneWeight(x, y, ref[j], ref[k], bodyWidth * radius) });
-      }
-      influences.sort((a, b) => b.w - a.w);
-      influences.length = Math.min(4, influences.length);
-      const total = influences.reduce((sum, inf) => sum + inf.w, 0);
-      for (const inf of influences) inf.w /= total;
-      const seamWeights = seams.map(seam => seam
-        ? Math.max(0, 1 - Math.hypot(x - seam.x, y - seam.y) / bodyWidth) ** 2 : 0);
-      vertices.push({ x, y, influences, seamWeights });
-    }
-  }
+  const segments = sourceBones(ref, bodyWidth), regions = jointRegions(ref, bodyWidth);
+  const pelvis = pelvisFrame(ref, bodyWidth);
+  const dx = w / cols, dy = h / rows;
+  const surface = anatomicalMap(texture, w, h, segments);
+  const atlas = makeAtlas(texture, surface, w, h, pelvis, Math.ceil(Math.max(dx, dy)) + 4);
+  const byPart = Array.from({ length: 5 }, (_, part) => segments.filter(b => family(b.i) === part));
+  const label = (x, y) => {
+    const part = surface ? surface.at(x, y) : -1;
+    return part < 0 ? ownerAt(x, y, segments) : part;
+  };
 
-  const triangles = [];
+  // Independent source charts prevent a triangle joining the left/right legs
+  // or pulling a hand across the torso. Adjacent charts share hinge kinematics.
+  function addTriangle(grid, owner) {
+    const triangle = [];
+    for (const [gx, gy] of grid) {
+      const key = (gy * (3 * cols + 1) + gx) * bones.length + owner;
+      if (!vertexCache.has(key)) {
+        vertexCache.set(key, vertices.length);
+        const vertex = bindPoint(gx * dx / 3, gy * dy / 3, owner, segments, regions, seams, bodyWidth, pelvis);
+        vertex.part = family(owner);
+        vertices.push(vertex);
+      }
+      triangle.push(vertexCache.get(key));
+    }
+    triangles.push(triangle);
+  }
   for (let row = 0; row < rows; row++) {
     for (let col = 0; col < cols; col++) {
-      // Keep a one-cell margin around alpha to preserve thin moving outlines.
       if (alpha) {
-        let visible = false;
-        for (let dy = -1; dy <= 1 && !visible; dy++) {
-          for (let dx = -1; dx <= 1; dx++) {
-            const x = col + dx, y = row + dy;
-            if (x >= 0 && x < cols && y >= 0 && y < rows && alpha[4 * (y * cols + x) + 3]) {
-              visible = true;
-              break;
-            }
+        let occupied = false;
+        for (let j = Math.max(0, row - 1); j <= Math.min(rows - 1, row + 1) && !occupied; j++) {
+          for (let i = Math.max(0, col - 1); i <= Math.min(cols - 1, col + 1); i++) {
+            if (alpha[4 * (j * cols + i) + 3]) { occupied = true; break; }
           }
         }
-        if (!visible) continue;
+        if (!occupied) continue;
       }
-      const a = row * (cols + 1) + col, b = a + 1, c = a + cols + 1, d = c + 1;
-      // Vertex 0 is always the right-angle corner; 1 and 2 are its horizontal and vertical neighbors.
-      triangles.push([a, b, c], [d, c, b]);
+      const cx = (col + 0.5) * dx, cy = (row + 0.5) * dy;
+      const owner = label(cx, cy);
+      const nearJoint = regions.some(({ joint, radius }) =>
+        Math.hypot(cx - joint.x, cy - joint.y) < radius + 0.65 * Math.max(dx, dy));
+      // Resolve small hands, feet, hinges and the cut between neighboring limbs.
+      const changesPart = [[-0.48, -0.48], [0.48, -0.48], [-0.48, 0.48], [0.48, 0.48]].some(([u, v]) => {
+        const other = label(cx + dx * u, cy + dy * v);
+        return owner !== other && (owner >= 6 || other >= 6);
+      });
+      const fine = nearJoint || changesPart;
+      const stride = fine ? 1 : 3;
+      const charts = atlas && atlas.charts.filter(chart =>
+        atlas.touches(chart, col * dx, row * dy, (col + 1) * dx, (row + 1) * dy));
+      for (let j = 0; j < 3; j += stride) {
+        for (let i = 0; i < 3; i += stride) {
+          const gx = 3 * col + i, gy = 3 * row + j;
+          for (const [ox, oy, sign] of [[gx, gy, 1], [gx + stride, gy + stride, -1]]) {
+            const step = sign * stride;
+            const x = (ox + step / 3) * dx / 3, y = (oy + step / 3) * dy / 3;
+            const grid = [[ox, oy], [ox + step, oy], [ox, oy + step]];
+            if (charts) {
+              for (const c of charts) addTriangle(grid, ownerAt(x, y, byPart[c.part]));
+            } else addTriangle(grid, label(x, y));
+          }
+        }
+      }
     }
   }
-  return { landmarks, w, h, ref, vertices, triangles, texture };
+  return { landmarks, w, h, ref, vertices, triangles, texture: atlas?.texture || texture,
+    drawVertices: textureCoordinates(vertices, atlas), atlas };
 }
 
 function affine(a, b, u, v, thickness) {
@@ -143,6 +474,29 @@ function affine(a, b, u, v, thickness) {
     dy: u.y - a10 * a.x - a11 * a.y, z: (u.z + v.z) / 2 };
 }
 
+// Recover an extremity's in-plane orientation from all visible rays out of
+// the wrist or ankle. Foreshortened fingertip/toe measurements must not turn
+// the entire palm or shoe into a line.
+function extremity(ref, live, root, tips, scale) {
+  if (!ref[root] || !live[root]) return null;
+  let dot = 0, cross = 0, norm = 0;
+  for (const i of tips) {
+    if (!ref[i] || !live[i]) continue;
+    const x = ref[i].x - ref[root].x, y = ref[i].y - ref[root].y;
+    const u = live[i].x - live[root].x, v = live[i].y - live[root].y;
+    dot += x * u + y * v;
+    cross += x * v - y * u;
+    norm += x * x + y * y;
+  }
+  const mag = Math.hypot(dot, cross);
+  if (mag < 0.035 * norm * scale || norm < 1 || !mag) return null;
+  const size = scale * clamp(mag / (norm * scale), 0.78, 1.22);
+  const c = dot / mag * size, s = cross / mag * size;
+  const p = ref[root], q = live[root];
+  return { a00: c, a01: -s, a10: s, a11: c,
+    dx: q.x - c * p.x + s * p.y, dy: q.y - s * p.x - c * p.y, z: q.z };
+}
+
 function transforms(ref, live) {
   let global;
   for (const [a, b] of [[34, 33], [11, 12], [23, 24]]) {
@@ -152,9 +506,10 @@ function transforms(ref, live) {
   if (!global) return null;
   const scale = Math.hypot(global.a00, global.a10);
   const result = [];
-  for (const { ends: [a, b], parent } of bones) {
+  for (const { ends: [a, b], parent, tips } of bones) {
     let m;
-    if (ref[a] && ref[b] && live[a] && live[b]) m = affine(ref[a], ref[b], live[a], live[b], scale);
+    if (tips) m = extremity(ref, live, a, tips, scale);
+    else if (ref[a] && ref[b] && live[a] && live[b]) m = affine(ref[a], ref[b], live[a], live[b], scale);
     if (!m) {
       m = result[parent] || global;
       const anchor = ref[a] && live[a] ? a : b;
@@ -164,7 +519,13 @@ function transforms(ref, live) {
           dy: l.y - m.a10 * r.x - m.a11 * r.y, z: l.z };
       }
     }
-    result.push(m);
+    // M = R * S (polar decomposition). Blend rotation and stretch
+    // independently at hinges; averaging rotation matrices shrinks a bent joint.
+    const angle = Math.atan2(m.a10 - m.a01, m.a00 + m.a11);
+    const co = Math.cos(angle), si = Math.sin(angle);
+    result.push({ ...m, angle, z0: live[a]?.z ?? m.z, z1: live[b]?.z ?? m.z,
+      s00: co * m.a00 + si * m.a10, s01: co * m.a01 + si * m.a11,
+      s10: -si * m.a00 + co * m.a10, s11: -si * m.a01 + co * m.a11 });
   }
   return result;
 }
@@ -213,17 +574,45 @@ function fabricPull(binding, live, strength) {
   return { seams, left: delta(15), right: delta(16), dx: (shoulder.x - hip.x) * 0.1, dy: (shoulder.y - hip.y) * 0.1 };
 }
 
+function bendOffset(dx, dy, a, b, t) {
+  let turn = b.angle - a.angle;
+  if (turn > Math.PI) turn -= 2 * Math.PI;
+  if (turn < -Math.PI) turn += 2 * Math.PI;
+  const angle = a.angle + t * turn, u = 1 - t;
+  const sx = (u * a.s00 + t * b.s00) * dx + (u * a.s01 + t * b.s01) * dy;
+  const sy = (u * a.s10 + t * b.s10) * dx + (u * a.s11 + t * b.s11) * dy;
+  const co = Math.cos(angle), si = Math.sin(angle);
+  return { x: co * sx - si * sy, y: si * sx + co * sy };
+}
+
 function deform(v, matrices, pull) {
   let x = 0, y = 0, z = 0, tug = 0, torsoWeight = 0;
+  const anchor = v.pivot || v;
   for (const inf of v.influences) {
     const m = matrices[inf.i], w = inf.w;
-    x += w * (m.a00 * v.x + m.a01 * v.y + m.dx);
-    y += w * (m.a10 * v.x + m.a11 * v.y + m.dy);
-    z += w * m.z;
+    x += w * (m.a00 * anchor.x + m.a01 * anchor.y + m.dx);
+    y += w * (m.a10 * anchor.x + m.a11 * anchor.y + m.dy);
+    z += w * (m.z0 + inf.t * (m.z1 - m.z0));
     if (pull && inf.i <= 4) {
       torsoWeight += w;
       const side = inf.i === 1 ? pull.left : inf.i === 2 ? pull.right : (pull.left + pull.right) / 2;
       tug += w * side * (inf.i === 3 ? 0.3 : 1);
+    }
+  }
+  if (v.pivot) {
+    const [parent, child] = v.influences, a = matrices[parent.i], b = matrices[child.i];
+    const offset = bendOffset(v.x - anchor.x, v.y - anchor.y, a, b, child.w);
+    x += offset.x;
+    y += offset.y;
+  }
+  if (v.garment) {
+    const { side, flex, left, right } = v.garment, base = matrices[4];
+    x = 0; y = 0;
+    for (const [root, thigh, weight] of [[left, matrices[12], side], [right, matrices[15], 1 - side]]) {
+      if (!weight) continue;
+      const offset = bendOffset(v.x - root.x, v.y - root.y, base, thigh, flex);
+      x += weight * (base.a00 * root.x + base.a01 * root.y + base.dx + offset.x);
+      y += weight * (base.a10 * root.x + base.a11 * root.y + base.dy + offset.y);
     }
   }
   if (pull) {
@@ -304,7 +693,7 @@ function facialMesh(binding, face) {
           grid[v].push(triangle[known]);
           continue;
         }
-        const point = { x: a.x + dx * u / n, y: a.y + dy * v / n };
+        const point = { x: a.x + dx * u / n, y: a.y + dy * v / n, part: a.part };
         grid[v].push(source.length);
         source.push(point);
         influences.push(faceInfluence(point, face));
@@ -318,7 +707,7 @@ function facialMesh(binding, face) {
       }
     }
   }
-  return { source, triangles, subdivisions, influences, face };
+  return { source, drawSource: textureCoordinates(source, binding.atlas), triangles, subdivisions, influences, face };
 }
 
 function alignFace(mesh, target, liveFace) {
@@ -410,7 +799,7 @@ export function renderPose(ctx, image, referenceLandmarks, liveLandmarks, option
   const fabric = Number.isFinite(options.fabric) ? clamp(options.fabric, 0, 1) : 0.65;
   const pull = fabricPull(binding, live, fabric);
   const target = binding.vertices.map(v => deform(v, matrices, pull));
-  let source = binding.vertices, triangles = binding.triangles;
+  let source = binding.drawVertices, triangles = binding.triangles;
   if (options.referenceFace && options.liveFace) {
     const liveFace = faceFrame(options.liveFace, tw, th, (cw - tw) / 2, (ch - th) / 2);
     if (liveFace && binding.faceInput !== options.referenceFace) {
@@ -420,7 +809,7 @@ export function renderPose(ctx, image, referenceLandmarks, liveLandmarks, option
     }
     if (liveFace && binding.faceMesh) {
       alignFace(binding.faceMesh, target, liveFace);
-      source = binding.faceMesh.source;
+      source = binding.faceMesh.drawSource;
       triangles = binding.faceMesh.triangles;
     }
   }
@@ -428,7 +817,9 @@ export function renderPose(ctx, image, referenceLandmarks, liveLandmarks, option
   triangles.sort((a, b) => depth(b) - depth(a));
   ctx.save();
   if (options.mirror) ctx.transform(-1, 0, 0, 1, cw, 0);
-  for (const tri of triangles) drawTriangle(ctx, binding.texture, source, target, tri);
+  if (options.batch === false || !drawTextureMesh(ctx, binding.texture, source, target, triangles)) {
+    for (const tri of triangles) drawTriangle(ctx, binding.texture, source, target, tri);
+  }
   ctx.restore();
   return true;
 }

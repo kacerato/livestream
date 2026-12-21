@@ -1,5 +1,5 @@
-// Work on the matte and fill colors at reduced resolution. The current frame and
-// the background history retain their full-resolution pixels.
+// Locate occlusions on a coarse grid. Preserve the full-resolution source
+// samples for history and edge-aware reconstruction.
 const MAX_GRID_EDGE = 160;
 const BACKGROUND_CONFIDENCE_LIMIT = 0.2;
 
@@ -38,6 +38,8 @@ function createState(w, h, mw, mh) {
     x: axis(w, cols), y: axis(h, rows), mx: axis(mw, cols).cell, my: axis(mh, rows).cell,
     raw: new Uint8Array(cols * rows), expanded: new Uint8Array(cols * rows),
     seen: new Uint8Array(cols * rows),
+    left: new Int32Array(cols * rows), right: new Int32Array(cols * rows),
+    above: new Int32Array(cols * rows), below: new Int32Array(cols * rows),
   };
 }
 
@@ -112,6 +114,104 @@ function fillHoles(pyramid) {
   }
 }
 
+// For each unobserved cell, locate the nearest observed pixels on the same
+// scanlines. The samples themselves stay full resolution, so a rail or a floor
+// seam can continue across the silhouette without being averaged into the wall.
+function scanBoundaries(s) {
+  for (let row = 0; row < s.rows; row++) {
+    let left = -1, right = -1;
+    for (let col = 0; col < s.cols; col++) {
+      const forward = row * s.cols + col;
+      const opposite = s.cols - col - 1, backward = row * s.cols + opposite;
+      s.left[forward] = left;
+      s.right[backward] = right;
+      if (s.seen[forward]) left = s.x.bounds[col + 1] - 1;
+      if (s.seen[backward]) right = s.x.bounds[opposite];
+    }
+  }
+  for (let col = 0; col < s.cols; col++) {
+    let above = -1, below = -1;
+    for (let row = 0; row < s.rows; row++) {
+      const forward = row * s.cols + col;
+      const opposite = s.rows - row - 1, backward = opposite * s.cols + col;
+      s.above[forward] = above;
+      s.below[backward] = below;
+      if (s.seen[forward]) above = s.y.bounds[row + 1] - 1;
+      if (s.seen[backward]) below = s.y.bounds[opposite];
+    }
+  }
+  for (let c = 0; c < s.seen.length; c++) {
+    if (!s.seen[c] && s.left[c] < 0 && s.right[c] < 0 && s.above[c] < 0 && s.below[c] < 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function colorDistance(bytes, a, b) {
+  return Math.abs(bytes[a] - bytes[b]) + Math.abs(bytes[a + 1] - bytes[b + 1]) +
+    Math.abs(bytes[a + 2] - bytes[b + 2]);
+}
+
+// Two agreeing boundary samples are stronger evidence than one. A matching
+// transverse edge at both ends boosts the direction that continues that edge.
+function reliability(bytes, a, b, stepBefore, stepAfter) {
+  const conflict = colorDistance(bytes, a, b);
+  const edge = Math.min(colorDistance(bytes, a - stepBefore, a + stepAfter),
+    colorDistance(bytes, b - stepBefore, b + stepAfter));
+  return (1 + Math.min(12, edge / 12)) / (1 + conflict / 14);
+}
+
+function reconstruct(s, pixels) {
+  if (scanBoundaries(s)) fillHoles(s.pyramid);
+  const bytes = s.historyBytes, base = s.pyramid[0];
+  for (let row = 0; row < s.rows; row++) {
+    const y0 = s.y.bounds[row], y1 = s.y.bounds[row + 1];
+    for (let col = 0; col < s.cols; col++) {
+      const c = row * s.cols + col;
+      if (s.seen[c]) continue;
+      const x0 = s.x.bounds[col], x1 = s.x.bounds[col + 1];
+      const left = s.left[c], right = s.right[c], above = s.above[c], below = s.below[c];
+      const hasH = left >= 0 || right >= 0, hasV = above >= 0 || below >= 0;
+      const pairH = left >= 0 && right >= 0, pairV = above >= 0 && below >= 0;
+      for (let y = y0; y < y1; y++) {
+        const line = y * s.w;
+        const a = 4 * (line + (left >= 0 ? left : right)), b = 4 * (line + (right >= 0 ? right : left));
+        // Restrict texture probes to the donor cell. Never mix a masked source
+        // pixel into the output, including along diagonal silhouette edges.
+        const hReliability = pairH ? reliability(bytes, a, b,
+          Math.min(2, y - y0) * 4 * s.w, Math.min(2, y1 - 1 - y) * 4 * s.w) : 0.4;
+        const ty = pairV ? (y - above) / (below - above) : 0;
+        const dy = Math.min(above >= 0 ? y - above : Infinity, below >= 0 ? below - y : Infinity);
+        for (let x = x0; x < x1; x++) {
+          const index = 4 * (line + x);
+          if (!hasH && !hasV) {
+            for (let k = 0; k < 3; k++) {
+              pixels[index + k] = sampleColor(base.colors, base.w, base.h,
+                s.x.lower[x], s.y.lower[y], s.x.fraction[x], s.y.fraction[y], k);
+            }
+          } else {
+            const u = 4 * ((above >= 0 ? above : below) * s.w + x);
+            const v = 4 * ((below >= 0 ? below : above) * s.w + x);
+            const tx = pairH ? (x - left) / (right - left) : 0;
+            const dx = Math.min(left >= 0 ? x - left : Infinity, right >= 0 ? right - x : Infinity);
+            const vReliability = pairV ? reliability(bytes, u, v,
+              4 * Math.min(2, x - x0), 4 * Math.min(2, x1 - 1 - x)) : 0.4;
+            const horizontal = hReliability / (dx * dx), vertical = vReliability / (dy * dy);
+            const mix = horizontal / (horizontal + vertical);
+            for (let k = 0; k < 3; k++) {
+              const h = hasH ? bytes[a + k] + tx * (bytes[b + k] - bytes[a + k]) : 0;
+              const vColor = hasV ? bytes[u + k] + ty * (bytes[v + k] - bytes[u + k]) : 0;
+              pixels[index + k] = h * mix + vColor * (1 - mix);
+            }
+          }
+          pixels[index + 3] = 255;
+        }
+      }
+    }
+  }
+}
+
 function processFrame(s, pixels, mask) {
   updateMatte(s, mask);
   const words = new Uint32Array(pixels.buffer, pixels.byteOffset, s.w * s.h);
@@ -138,22 +238,7 @@ function processFrame(s, pixels, mask) {
       for (let k = 0; k < 3; k++) base.colors[c * 3 + k] = s.historyBytes[center + k];
     }
   }
-  if (!holes) return;
-  fillHoles(s.pyramid);
-  for (let y = 0; y < s.h; y++) {
-    const row = s.y.cell[y] * s.cols;
-    for (let col = 0; col < s.cols; col++) {
-      if (s.seen[row + col]) continue;
-      for (let x = s.x.bounds[col]; x < s.x.bounds[col + 1]; x++) {
-        const index = (y * s.w + x) * 4;
-        for (let k = 0; k < 3; k++) {
-          pixels[index + k] = sampleColor(base.colors, base.w, base.h,
-            s.x.lower[x], s.y.lower[y], s.x.fraction[x], s.y.fraction[y], k);
-        }
-        pixels[index + 3] = 255;
-      }
-    }
-  }
+  if (holes) reconstruct(s, pixels);
 }
 
 /**

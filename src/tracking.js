@@ -1,5 +1,7 @@
 import { FaceLandmarker, FilesetResolver, PoseLandmarker } from "@mediapipe/tasks-vision";
 
+import { applyPhotoMatte } from './matte.js';
+
 const MODEL_URL = "/models/pose_landmarker_lite.task";
 const MAX_PHOTO_EDGE = 1600;
 const FACE_CROP_EDGE = 256;
@@ -32,16 +34,15 @@ function maskBackground(photo, mask) {
   const pixels = matteContext.createImageData(mask.width, mask.height);
   const confidence = mask.getAsFloat32Array();
   for (let i = 0; i < confidence.length; i++) {
-    // A soft transition keeps the silhouette smooth when the mask is enlarged.
-    const opacity = Math.min(1, Math.max(0, (confidence[i] - 0.2) / 0.6));
-    pixels.data[i * 4 + 3] = Math.round(255 * opacity);
+    pixels.data[i * 4 + 3] = Math.round(255 * confidence[i]);
   }
   matteContext.putImageData(pixels, 0, 0);
+  const resized = makeCanvas(photo.width, photo.height).getContext("2d");
+  resized.drawImage(matte, 0, 0, photo.width, photo.height);
   const context = photo.getContext("2d");
-  context.save();
-  context.globalCompositeOperation = "destination-in";
-  context.drawImage(matte, 0, 0, photo.width, photo.height);
-  context.restore();
+  const texture = context.getImageData(0, 0, photo.width, photo.height);
+  applyPhotoMatte(texture, resized.getImageData(0, 0, photo.width, photo.height).data);
+  context.putImageData(texture, 0, 0);
 }
 
 function headRegion(landmarks, width, height) {
