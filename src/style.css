@@ -115,3 +115,5 @@ dialog p { border-top: 1px solid var(--line); padding-top: 13px; color: var(--mu
 .thumb { padding: 0; }
 .thumb:hover { border-color: var(--accent); }
 #preview-image { display: block; width: 100%; height: min(65vh,540px); object-fit: contain; margin-top: 12px; background: #273029; border-radius: 6px; }
+
+#capture-background { margin-top: 10px; }

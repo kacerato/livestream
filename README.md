@@ -1,13 +1,13 @@
 # Trama · Estúdio de movimento
 
-Use uma foto de corpo inteiro como personagem e controle sua pose com a webcam ou com um vídeo. A aplicação roda em português no navegador. A foto, o vídeo e os quadros da câmera ficam no dispositivo. O servidor entrega os arquivos do site, o WebAssembly e o modelo de pose.
+Na saída do estúdio, a pessoa da foto de referência aparece no lugar de quem está na webcam ou no vídeo. O cenário vem da própria gravação, e o rosto, o corpo e a roupa vêm da referência. A aplicação roda em português no navegador. A foto, o vídeo e os quadros da câmera ficam no dispositivo. O servidor entrega os arquivos do site, o WebAssembly e o modelo de pose.
 
 ## Experimentar
 
 1. Abra o estúdio. Uma ilustração animada permite experimentar o controle **Movimento do tecido** e visualizar o esqueleto sem usar a câmera.
 2. Carregue uma foto frontal de uma pessoa, da cabeça aos pés, com braços afastados e fundo contrastante. O estúdio detecta a pose e recorta a silhueta.
-3. Selecione a câmera e permita o acesso ou escolha um vídeo com uma pessoa em movimento. Enquadre também os pés. Levante um braço e ajuste o tecido para observar a mudança na manga e na lateral do tronco. Depois, aproxime o punho da lateral da roupa e desloque-o para observar a tração local.
-4. Use tela cheia para ampliar a saída. Para transmitir, capture a janela do navegador no OBS e configure o destino da live no próprio OBS.
+3. Selecione a câmera e permita o acesso ou escolha um vídeo com uma pessoa em movimento. Mantenha a câmera parada e enquadre uma pessoa por vez, incluindo os pés. Confira no monitor que a referência aparece no seu lugar e que o cenário continua visível. Levante um braço e ajuste o tecido para observar a mudança na manga e na lateral do tronco. Depois, aproxime o punho da lateral da roupa e desloque-o para observar a tração local.
+4. Use tela cheia para ampliar a saída. Para transmitir, capture a janela do navegador no OBS e configure o destino da live no próprio OBS. Para uma videochamada, ative **Iniciar câmera virtual** no OBS e selecione **OBS Virtual Camera** como câmera na chamada. O navegador usa a webcam física como entrada.
 
 ## Rodar localmente
 
@@ -48,17 +48,21 @@ No Codex Cloud, se o proxy usar a CA da sessão, construa com `docker build --se
 
 ## Como o corpo e a roupa se movem
 
+Em cada quadro de entrada, o Trama captura a imagem, a pose e a máscara da mesma pessoa no mesmo instante. Fora da silhueta mantém o vídeo. Dentro dela, recupera pixels do cenário vistos anteriormente ou estima o preenchimento pelas cores vizinhas. Desenha a referência sobre esse fundo reconstruído. Se perder a pose, mantém a última composição válida até recuperar o rastreamento.
+
 O MediaPipe Pose Landmarker Lite estima 33 pontos e uma máscara da pessoa na foto. Cada vértice de uma malha triangular recebe pesos dos segmentos corporais vizinhos. A cada pose recebida, o renderizador reposiciona esses vértices, ordena os triângulos pela profundidade estimada e desenha sobre eles a textura original. A altura de cada punho em relação ao tronco influencia a tração aplicada ao tecido do mesmo lado. A proximidade do punho com a lateral da roupa também desloca a malha localmente. O efeito usa a posição do punho no plano da foto, sem rastrear a pinça dos dedos.
 
-É uma deformação 2D de uma única vista. Braços cruzados, giros completos ou partes ocultas na foto podem esticar a textura. O controle de tecido é uma aproximação visual. Dobras novas, o verso da roupa e a física específica de cada material exigiriam outra representação. A saída de transmissão é a janela renderizada no navegador.
+Quando há um rosto detectável na foto e no quadro, o Face Landmarker fornece pontos para alinhar os traços da referência ao movimento da cabeça e do rosto. A resolução dos rostos e a oclusão limitam o detalhe.
+
+É uma deformação 2D de uma única vista. Com câmera em movimento ou fundo nunca visto, o preenchimento atrás da pessoa pode borrar ou deixar vestígios nas bordas. Braços cruzados, giros completos ou partes ocultas na foto podem esticar a textura. O controle de tecido é uma aproximação visual. Dobras novas, o verso da roupa e a física específica de cada material exigiriam outra representação. Com a webcam fixa, clique em **Capturar cenário vazio**, saia do quadro e volte quando a captura for confirmada. Isso fornece os pixels reais que estavam atrás do seu corpo e melhora a troca com roupas de larguras diferentes. A saída de transmissão é a janela renderizada no navegador.
 
 ## Ferramentas avaliadas
 
 - O Deep-Live-Cam usa foto e vídeo para troca facial. Serviu de referência para o fluxo de câmera. [Projeto](https://github.com/hacksider/Deep-Live-Cam)
-- O MediaPipe fornece o detector de corpo e a máscara usados aqui. O pacote npm de modelos distribui uma cópia do Lite. O preparo confere seu SHA-256 contra o valor publicado no repositório do Google. [Pose Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker/web_js) · [Manifesto do modelo](https://github.com/google-ai-edge/mediapipe-samples/blob/7046a547830ca51d9a94cee1cf712e65639737b3/examples/pose_landmarker/android/app/download_tasks.gradle.kts)
+- O MediaPipe fornece o detector de corpo e a máscara usados aqui. O pacote npm de modelos distribui cópias dos modelos de corpo e rosto. O preparo confere os dois arquivos pelos SHA-256 publicados pelo Google. [Pose Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker/web_js) · [Manifesto do modelo](https://github.com/google-ai-edge/mediapipe-samples/blob/7046a547830ca51d9a94cee1cf712e65639737b3/examples/pose_landmarker/android/app/download_tasks.gradle.kts)
 - O Pose Animator demonstra animação por esqueleto com personagens SVG preparados. O Trama vincula os pontos à textura da foto enviada. [Projeto](https://github.com/yemount/pose-animator)
 - O Moore-AnimateAnyone combina referência e sequência de poses para gerar clipes com GPU. É uma alternativa para explorar renderização generativa offline. [Projeto](https://github.com/MooreThreads/Moore-AnimateAnyone)
 
 ## Verificar a instalação
 
-`npm test` executa os testes do renderizador. Após o build, abra o site, experimente a demonstração, carregue uma foto e selecione um vídeo de movimento. O recorte deve acompanhar o vídeo. Ative o esqueleto para distinguir perda de rastreamento de distorção da malha. Se o detector falhar ao carregar, confira o suporte a WebGL 2 e se o site serve as pastas `/models/` e `/wasm/` geradas por `npm ci`.
+`npm test` executa os testes do renderizador. Após o build, abra o site, experimente a demonstração, carregue uma foto e selecione um vídeo de movimento. O cenário deve acompanhar o vídeo e a referência deve ocupar o lugar da pessoa original. Ao perder a pose, confira que a imagem original não entra como substituta da composição. Ative o esqueleto para distinguir perda de rastreamento de distorção da malha. Se o detector falhar ao carregar, confira o suporte a WebGL 2 e se o site serve as pastas `/models/` e `/wasm/` geradas por `npm ci`.

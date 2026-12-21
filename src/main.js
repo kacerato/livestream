@@ -1,5 +1,6 @@
 import { createTracker } from './tracking.js'
 import { renderPose } from './warp.js'
+import { createSceneCompositor } from './scene.js'
 import { referencePose, demoPose } from './demo.js'
 
 const byId = id => document.getElementById(id)
@@ -11,6 +12,8 @@ const notice = byId('notice')
 const pause = byId('pause')
 const fabric = byId('fabric')
 const skeleton = byId('skeleton')
+const captureBackground = byId('capture-background')
+const cameraHint = 'Câmera do dispositivo. Mantenha a câmera fixa e o corpo inteiro no quadro.'
 const demoUrl = '/demo/avatar.svg'
 const demoImage = new Image()
 demoImage.src = demoUrl
@@ -68,6 +71,8 @@ function updateTransport() {
 }
 
 function selectSource(selected) {
+  captureBackground.hidden = source !== 'camera'
+  captureBackground.disabled = false
   for (const [name, id] of [['demo', 'start-demo'], ['camera', 'start-camera'], ['video', 'choose-video']]) {
     byId(id).setAttribute('aria-pressed', String(selected === name))
   }
@@ -82,7 +87,7 @@ function setFormat(aspect) {
 }
 
 const joints = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28],[27,31],[28,32]]
-function drawSkeleton(points) {
+function drawSkeleton(ctx, points) {
   ctx.save()
   ctx.strokeStyle = '#d4ff8e'
   ctx.fillStyle = '#f0ffe2'
@@ -106,16 +111,77 @@ function drawSkeleton(points) {
   ctx.restore()
 }
 
-function draw() {
-  if (!reference.image) return
-  ctx.clearRect(0, 0, canvas.width, canvas.height)
-  if (lastPose) {
-    renderPose(ctx, reference.image, reference.landmarks, lastPose, {
-      liveAspect, fabric: Number(fabric.value) / 100,
-    })
-    if (skeleton.checked) drawSkeleton(lastPose)
+function canvasContext(width, height, options) {
+  const surface = document.createElement('canvas')
+  surface.width = width
+  surface.height = height
+  return surface.getContext('2d', options)
+}
+
+captureBackground.onclick = () => {
+  const scene = currentMedia?.scene
+  if (source !== 'camera' || !scene) return
+  scene.capture = {start: performance.now(), emptyFrames: 0}
+  captureBackground.disabled = true
+  byId('source-detail').textContent = 'Saia por completo do quadro. Aguarde a confirmação antes de voltar.'
+}
+
+function checkBackgroundCapture(scene, hasPerson, now) {
+  const capture = scene.capture
+  if (!capture) return
+  capture.emptyFrames = hasPerson ? 0 : capture.emptyFrames + 1
+  const elapsed = now - capture.start
+  if (elapsed >= 3000 && capture.emptyFrames >= 3 && scene.compositor.setCleanPlate(scene.frame.canvas)) {
+    byId('source-detail').textContent = 'Cenário capturado. Volte ao quadro e mantenha a câmera fixa.'
+  } else if (elapsed >= 20000) {
+    byId('source-detail').textContent = 'A captura expirou. Tente novamente e deixe o quadro vazio.'
+  } else return
+  scene.capture = null
+  captureBackground.disabled = false
+}
+
+function resetScene(entry) {
+  const {video} = entry
+  if (!video.videoHeight || !video.videoWidth) return
+  setFormat(video.videoWidth / video.videoHeight)
+  const {width, height} = canvas
+  captureBackground.disabled = false
+  if (source === 'camera') byId('source-detail').textContent = cameraHint
+  entry.scene = {
+    frame: canvasContext(width, height, {willReadFrequently: true}),
+    background: canvasContext(width, height),
+    output: canvasContext(width, height),
+    face: null,
+    compositor: createSceneCompositor(),
   }
+  lastPose = null
+  lastVideoTime = -1
+  lastDetection = -Infinity
+  setStatus('Procurando pose', 'busy')
+  setNotice('Enquadre uma pessoa de corpo inteiro.')
+}
+
+function draw() {
+  if (!reference.image) return false
+  const scene = currentMedia?.scene
+  const target = scene ? scene.output : ctx
   needsDraw = false
+  if (scene && !lastPose) return false
+  target.clearRect(0, 0, canvas.width, canvas.height)
+  if (scene) target.drawImage(scene.background.canvas, 0, 0)
+  const options = {liveAspect, fabric: Number(fabric.value) / 100}
+  if (scene?.face && reference.face) {
+    options.referenceFace = reference.face
+    options.liveFace = scene.face
+  }
+  const rendered = renderPose(target, reference.image, reference.landmarks, lastPose, options)
+  if (!rendered) return false
+  if (skeleton.checked) drawSkeleton(target, lastPose)
+  if (scene) {
+    ctx.clearRect(0, 0, canvas.width, canvas.height)
+    ctx.drawImage(target.canvas, 0, 0)
+  }
+  return true
 }
 
 function showClock(seconds) {
@@ -153,7 +219,7 @@ function startDemo(shouldPause = false) {
   setFormat(3 / 4)
   setNotice()
   selectSource(source)
-  byId('source-detail').textContent = 'Sequência de gestos do estúdio.'
+  byId('source-detail').textContent = 'Demonstração sem câmera. Para fazer a troca, carregue uma foto e selecione Câmera.'
   setStatus(paused ? 'Pausado' : 'Demonstração', paused ? 'idle' : 'active')
 }
 
@@ -185,6 +251,8 @@ async function startMedia(kind, file) {
   resetTiming()
   showError()
   source = 'loading'
+  lastPose = null
+  ctx.clearRect(0, 0, canvas.width, canvas.height)
   paused = true
   setNotice(kind === 'camera' ? 'Aguardando câmera…' : 'Preparando vídeo…')
   setStatus('Carregando', 'busy')
@@ -222,11 +290,13 @@ async function startMedia(kind, file) {
     if (token !== sourceRequest) return
     source = kind
     paused = false
-    lastPose = null
-    setFormat(video.videoWidth / video.videoHeight)
-    byId('source-detail').textContent = kind === 'camera' ? 'Câmera do dispositivo. Mantenha o corpo inteiro no quadro.' : file.name
-    setStatus('Procurando pose', 'busy')
-    setNotice('Enquadre uma pessoa de corpo inteiro.')
+    resetScene(entry)
+    const resetForMediaChange = () => {
+      if (token === sourceRequest) resetScene(entry)
+    }
+    video.addEventListener('seeking', resetForMediaChange)
+    video.addEventListener('resize', resetForMediaChange)
+    byId('source-detail').textContent = kind === 'camera' ? cameraHint : file.name
     selectSource(kind)
     previousFrame = performance.now()
   } catch (err) {
@@ -249,19 +319,38 @@ async function tick(now) {
   if ((source === 'camera' || source === 'video') && entry && !paused) {
     const v = entry.video
     const frameTime = v.currentTime
-    if (v.readyState >= 2 && frameTime !== lastVideoTime && now - lastDetection >= 55) {
+    if (v.readyState >= 2 && !v.seeking && frameTime !== lastVideoTime && now - lastDetection >= 55) {
+      if (frameTime < lastVideoTime) resetScene(entry)
+      const scene = entry.scene
       lastVideoTime = frameTime
       lastDetection = now
       try {
-        const pose = await entry.tracker.trackVideo(v, now)
-        if (token === sourceRequest) {
-          lastPose = pose
-          needsDraw = true
-          setStatus(pose ? source === 'camera' ? 'Câmera ativa' : 'Vídeo ativo' : 'Procurando pose', pose ? 'active' : 'busy')
-          setNotice(pose ? '' : 'Enquadre uma pessoa de corpo inteiro.')
+        // The detector and the compositor must see the same decoded frame.
+        scene.frame.drawImage(v, 0, 0, canvas.width, canvas.height)
+        const result = await entry.tracker.trackVideo(scene.frame.canvas, now, Boolean(reference.face))
+        if (token === sourceRequest && entry.scene === scene) {
+          checkBackgroundCapture(scene, Boolean(result?.landmarks), now)
+          let rendered = false
+          // An empty mask paired with stale pose points cannot hide the input person.
+          const hasSilhouette = result?.mask?.data.some(confidence => confidence >= 0.5)
+          if (result?.landmarks && hasSilhouette && scene.compositor.drawBackground(scene.background, scene.frame.canvas, result.mask)) {
+            lastPose = result.landmarks
+            scene.face = result.face ?? null
+            rendered = draw()
+          }
+          if (!rendered) {
+            // Keep the previous composed pixels until a full replacement is available.
+            lastPose = null
+            needsDraw = false
+            if (!paused) setStatus('Procurando pose', 'busy')
+            setNotice('Rastreamento interrompido. Enquadre uma pessoa de corpo inteiro.')
+          } else {
+            if (!paused) setStatus(source === 'camera' ? 'Câmera ativa' : 'Vídeo ativo')
+            setNotice()
+          }
         }
       } catch (err) {
-        if (token === sourceRequest) {
+        if (token === sourceRequest && entry.scene === scene) {
           stopSource()
           showError(err.message || 'Falha ao rastrear o movimento.')
         }
@@ -354,7 +443,10 @@ pause.onclick = async () => {
   }
   paused = !paused
   previousFrame = performance.now()
-  setStatus(paused ? 'Pausado' : source === 'demo' ? 'Demonstração' : 'Vídeo ativo', paused ? 'idle' : 'active')
+  if (paused) setStatus('Pausado', 'idle')
+  else if (source === 'demo') setStatus('Demonstração')
+  else if (lastPose) setStatus('Vídeo ativo')
+  else setStatus('Procurando pose', 'busy')
   updateTransport()
 }
 

@@ -39,7 +39,7 @@
   <main>
     <section class="intro" aria-labelledby="title">
       <h1 id="title">Estúdio de movimento<span>.</span></h1>
-      <p>Anime uma foto de corpo inteiro com os gestos da câmera ou de um vídeo.</p>
+      <p>Apareça como a pessoa da foto, com a roupa dela e o cenário da sua câmera.</p>
     </section>
 
     <div class="studio">
@@ -51,7 +51,7 @@
         <div class="stage" id="stage">
           <div class="stage-grid" aria-hidden="true"></div>
           <span class="frame-corner tl"></span><span class="frame-corner tr"></span><span class="frame-corner bl"></span><span class="frame-corner br"></span>
-          <canvas id="output" width="600" height="800" role="img" aria-label="Animação da referência de corpo inteiro"></canvas>
+          <canvas id="output" width="600" height="800" role="img" aria-label="Saída da troca de pessoa no vídeo"></canvas>
           <div id="notice" role="status" hidden></div>
           <button id="exit-fullscreen" class="action-icon" type="button" aria-label="Sair da tela cheia" title="Sair da tela cheia"><svg class="icon"><use href="#icon-expand"/></svg></button>
         </div>
@@ -85,7 +85,8 @@
             <button id="choose-video" type="button" aria-pressed="false"><svg class="icon"><use href="#icon-video"/></svg>Vídeo</button>
           </div>
           <input id="video-input" type="file" accept="video/*" class="file-input">
-          <p id="source-detail" class="hint">Sequência de gestos do estúdio.</p>
+          <button type="button" class="help-button" id="capture-background" hidden>Capturar cenário vazio</button>
+          <p id="source-detail" class="hint">Demonstração sem câmera. Para fazer a troca, carregue uma foto e selecione Câmera.</p>
         </div>
 
         <div class="section last">
@@ -110,8 +111,8 @@
     <div class="dialog-header"><h2>Guia rápido</h2><button class="action-icon" id="help-close" aria-label="Fechar guia" type="button"><svg class="icon"><use href="#icon-x"/></svg></button></div>
     <ol>
       <li><strong>Escolha a referência.</strong> Use uma foto de uma pessoa de frente, com a roupa inteira visível e os braços um pouco afastados do tronco.</li>
-      <li><strong>Escolha o movimento.</strong> Use a demonstração, selecione um vídeo no dispositivo ou permita o acesso à câmera. Em outro computador ou celular, a câmera precisa de HTTPS. No próprio computador, use localhost.</li>
-      <li><strong>Ajuste o tecido.</strong> A malha 2D deforma a roupa da foto com o corpo. Giros e membros sobrepostos podem distorcer a imagem. Para conferir a pose detectada, ative o esqueleto.</li>
+      <li><strong>Escolha o movimento.</strong> Selecione Câmera ou Vídeo para colocar a pessoa da referência na cena. Mantenha a câmera fixa e enquadre uma pessoa por vez. A demonstração serve para experimentar os gestos. Em outro computador ou celular, a câmera precisa de HTTPS. No próprio computador, use localhost.</li>
+      <li><strong>Ajuste o tecido.</strong> A malha 2D deforma a roupa da foto com o corpo. O fundo atrás do corpo é estimado. Giros, mãos diante do rosto e movimentos da câmera podem gerar distorções. Para conferir a pose detectada, ative o esqueleto.</li>
     </ol>
     <p>As fotos e os vídeos selecionados são processados no seu navegador.</p>
   </dialog>
