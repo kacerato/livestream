@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: trama-livestream
+    runtime: static
+    buildCommand: npm ci --include=dev && npm test && npm run build
+    staticPublishPath: ./dist
+    envVars:
+      - key: NODE_VERSION
+        value: "24"

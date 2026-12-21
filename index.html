@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#131613">
+  <title>Trama — Estúdio de movimento</title>
+  <link rel="stylesheet" href="/src/style.css">
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="icon-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 8.5a2.7 2.7 0 0 1 5.1 1c0 2-2.6 2.3-2.6 4"/><path d="M12 16.5h.01"/></symbol>
+    <symbol id="icon-screen" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol>
+    <symbol id="icon-photo" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.2" cy="8.2" r="1.4"/><path d="m3 17 5-5 4 3 3-4 6 6"/></symbol>
+    <symbol id="icon-controls" viewBox="0 0 24 24"><path d="M4 6h5m4 0h7M4 12h10m4 0h2M4 18h2m4 0h10"/><circle cx="11" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></symbol>
+    <symbol id="icon-demo" viewBox="0 0 24 24"><path d="m12 3 2.6 6.4L21 12l-6.4 2.6L12 21l-2.6-6.4L3 12l6.4-2.6Z"/></symbol>
+    <symbol id="icon-camera" viewBox="0 0 24 24"><rect x="2.5" y="6" width="13" height="12" rx="2"/><path d="m15.5 10 5-3v10l-5-3"/></symbol>
+    <symbol id="icon-video" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m10 8.5 5 3.5-5 3.5Z"/></symbol>
+    <symbol id="icon-upload" viewBox="0 0 24 24"><path d="M12 16V4m-5 5 5-5 5 5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></symbol>
+    <symbol id="icon-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+    <symbol id="icon-play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7Z"/></symbol>
+    <symbol id="icon-pause" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14" stroke-width="3"/></symbol>
+    <symbol id="icon-expand" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></symbol>
+    <symbol id="icon-pose" viewBox="0 0 24 24"><circle cx="12" cy="4" r="2"/><path d="m4 8 5 2h6l5-2m-8 2v5m0-1-5 7m5-7 5 7"/></symbol>
+    <symbol id="icon-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  </svg>
+
+  <header class="masthead">
+    <div class="mast-inner">
+      <div class="brand" aria-label="Trama">
+        <svg class="mark" viewBox="0 0 34 34" aria-hidden="true"><path d="M2 21 15 5h7L9 21Zm8 4L23 9h7L17 25Zm8 4L31 13v9l-6 7Z"/></svg>
+        <span>trama</span>
+      </div>
+      <button class="help-button" id="help-open" type="button"><svg class="icon"><use href="#icon-help"/></svg>Guia rápido</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="intro" aria-labelledby="title">
+      <h1 id="title">Estúdio de movimento<span>.</span></h1>
+      <p>Anime uma foto de corpo inteiro com os gestos da câmera ou de um vídeo.</p>
+    </section>
+
+    <div class="studio">
+      <section class="monitor card" aria-labelledby="monitor-title" id="monitor">
+        <div class="panel-bar">
+          <h2 id="monitor-title"><svg class="icon"><use href="#icon-screen"/></svg>Monitor de saída</h2>
+          <span class="status" id="status" role="status"><i></i><span>Carregando</span></span>
+        </div>
+        <div class="stage" id="stage">
+          <div class="stage-grid" aria-hidden="true"></div>
+          <span class="frame-corner tl"></span><span class="frame-corner tr"></span><span class="frame-corner bl"></span><span class="frame-corner br"></span>
+          <canvas id="output" width="600" height="800" role="img" aria-label="Animação da referência de corpo inteiro"></canvas>
+          <div id="notice" role="status" hidden></div>
+          <button id="exit-fullscreen" class="action-icon" type="button" aria-label="Sair da tela cheia" title="Sair da tela cheia"><svg class="icon"><use href="#icon-expand"/></svg></button>
+        </div>
+        <div class="transport">
+          <button id="pause" class="action-icon play" type="button" aria-label="Pausar demonstração"><svg class="icon"><use href="#icon-pause"/></svg></button>
+          <span class="clock" id="clock">00:00</span>
+          <span class="transport-line"></span>
+          <button id="fullscreen" class="action-icon" type="button" aria-label="Tela cheia" title="Tela cheia"><svg class="icon"><use href="#icon-expand"/></svg></button>
+        </div>
+      </section>
+
+      <section class="settings card" aria-labelledby="settings-title">
+        <div class="panel-bar"><h2 id="settings-title"><svg class="icon"><use href="#icon-controls"/></svg>Controles</h2></div>
+        <div class="section">
+          <h3>Foto de referência</h3>
+          <div class="reference">
+            <button class="thumb" id="show-reference" aria-label="Ver foto de referência" title="Ver foto de referência"><img id="reference-thumb" src="/demo/avatar.svg" alt="Miniatura da referência"></button>
+            <div class="ref-meta"><strong id="reference-name">Modelo do estúdio</strong><span id="reference-detail">Referência de demonstração</span></div>
+            <button id="reset-photo" type="button" class="action-icon" title="Restaurar modelo do estúdio" aria-label="Restaurar modelo do estúdio" hidden><svg class="icon"><use href="#icon-x"/></svg></button>
+          </div>
+          <input id="photo-input" type="file" accept="image/jpeg,image/png,image/webp" class="file-input">
+          <button id="choose-photo" class="upload" type="button"><svg class="icon"><use href="#icon-upload"/></svg>Carregar foto</button>
+          <p class="hint">Use uma foto de frente, com mãos e pés visíveis.</p>
+        </div>
+
+        <div class="section">
+          <h3>Fonte de movimento</h3>
+          <div class="sources" role="group" aria-label="Fonte de movimento">
+            <button id="start-demo" type="button" aria-pressed="true"><svg class="icon"><use href="#icon-demo"/></svg>Demo</button>
+            <button id="start-camera" type="button" aria-pressed="false"><svg class="icon"><use href="#icon-camera"/></svg>Câmera</button>
+            <button id="choose-video" type="button" aria-pressed="false"><svg class="icon"><use href="#icon-video"/></svg>Vídeo</button>
+          </div>
+          <input id="video-input" type="file" accept="video/*" class="file-input">
+          <p id="source-detail" class="hint">Sequência de gestos do estúdio.</p>
+        </div>
+
+        <div class="section last">
+          <div class="range-label"><h3><label for="fabric">Movimento do tecido</label></h3><output for="fabric" id="fabric-value">65%</output></div>
+          <input type="range" id="fabric" min="0" max="100" value="65" step="1" aria-label="Movimento do tecido">
+          <div class="switch-row">
+            <label for="skeleton"><svg class="icon"><use href="#icon-pose"/></svg>Mostrar esqueleto</label>
+            <input id="skeleton" type="checkbox" role="switch">
+          </div>
+        </div>
+      </section>
+    </div>
+    <p id="error" role="alert" hidden></p>
+  </main>
+
+  <dialog id="photo-preview">
+    <div class="dialog-header"><h2>Foto de referência</h2><button class="action-icon" id="preview-close" aria-label="Fechar referência"><svg class="icon"><use href="#icon-x"/></svg></button></div>
+    <img id="preview-image" alt="Referência de corpo inteiro">
+  </dialog>
+
+  <dialog id="help">
+    <div class="dialog-header"><h2>Guia rápido</h2><button class="action-icon" id="help-close" aria-label="Fechar guia" type="button"><svg class="icon"><use href="#icon-x"/></svg></button></div>
+    <ol>
+      <li><strong>Escolha a referência.</strong> Use uma foto de uma pessoa de frente, com a roupa inteira visível e os braços um pouco afastados do tronco.</li>
+      <li><strong>Escolha o movimento.</strong> Use a demonstração, selecione um vídeo no dispositivo ou permita o acesso à câmera. Em outro computador ou celular, a câmera precisa de HTTPS. No próprio computador, use localhost.</li>
+      <li><strong>Ajuste o tecido.</strong> A malha 2D deforma a roupa da foto com o corpo. Giros e membros sobrepostos podem distorcer a imagem. Para conferir a pose detectada, ative o esqueleto.</li>
+    </ol>
+    <p>As fotos e os vídeos selecionados são processados no seu navegador.</p>
+  </dialog>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
